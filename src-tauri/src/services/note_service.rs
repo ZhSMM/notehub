@@ -284,7 +284,7 @@ pub fn rename_node(
 
     let clean = parser::sanitize_filename(new_title);
     let is_note = node.kind == NodeKind::Note.as_i8();
-    // 文件夹不���加扩展名，笔记要加 .md
+    // 文件夹不加扩展名，笔记要加 .md
     let new_file_name = if is_note {
         format!("{clean}.md")
     } else {
@@ -678,6 +678,82 @@ pub fn empty_trash(vault: &Vault, db: &Connection) -> AppResult<i64> {
         }
     }
     Ok(removed)
+}
+
+/// 清理**超过保留期**的回收站条目（物理删除）。
+///
+/// 【和 empty_trash 的区别】
+///   `empty_trash` 是"全清"，需要用户二次确认；
+///   这个是"只清过期的"，是**自动**跑的（每次打开笔记库时），
+///   所以只碰那些**明确超过保留期**的条目，不影响用户还能救回来的东西。
+///
+/// 【retention_days = 0 表示永不自动清理】
+///   这时直接返回 0，什么都不做。
+///
+/// 【为什么先删文件再删数据库】
+///   和 empty_trash 一样：**先改文件系统，成功了再改索引**。
+///   万一删文件失败（比如被别的程序占用），索引里还留着这条记录，
+///   用户在回收站面板里还能看到它、还能还原，不会"凭空消失"。
+///
+/// 返回被删除的条目数。
+pub fn purge_expired_trash(vault: &Vault, db: &Connection, retention_days: u32) -> AppResult<i64> {
+    // 0 = 永不自动清理
+    if retention_days == 0 {
+        return Ok(0);
+    }
+
+    let now = parser::now_ms();
+    let one_day_ms = 24 * 60 * 60 * 1000i64;
+    let cutoff = now - (retention_days as i64) * one_day_ms;
+
+    // 1. 找出所有过期条目
+    let expired: Vec<(String, String)> = {
+        let mut stmt = db.prepare(
+            "SELECT uid, rel_path FROM nodes
+             WHERE trashed_at IS NOT NULL AND trashed_at < ?1",
+        )?;
+        let rows = stmt.query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    if expired.is_empty() {
+        return Ok(0);
+    }
+
+    // 2. 先删磁盘上的文件
+    //    注意：删掉一个文件夹时，它下面的子节点（子节点也在回收站里）会跟着一起消失。
+    //    后面遍历到那些子节点时，文件已经不在了 —— 所以要先 exists() 判断再删，
+    //    不能因为"文件不存在"就报错。
+    for (_, rel_path) in &expired {
+        let Ok(abs) = vault.resolve(rel_path) else {
+            continue;
+        };
+        if !abs.exists() {
+            continue;
+        }
+        if abs.is_dir() {
+            std::fs::remove_dir_all(&abs)?;
+        } else {
+            std::fs::remove_file(&abs)?;
+        }
+    }
+
+    // 3. 再删数据库记录
+    //
+    //    【为什么按 expired.len() 计数，而不是累加每条 DELETE 的影响行数】
+    //    nodes.parent_uid 上有 ON DELETE CASCADE：
+    //    删掉文件夹那一行时，它里面的笔记会被**级联**删掉，
+    //    等我们再 DELETE 那一行时，它已经不存在了（影响 0 行）。
+    //    累加的话会少算——用户看到"清理了 1 个"，实际清了 2 个。
+    //    而"过期条目数"正好是用户能对得上的数字
+    //    （回收站面板里显示的就是这些条目）。
+    for (uid, _) in &expired {
+        db.execute("DELETE FROM nodes WHERE uid = ?1", [uid])?;
+    }
+    // 顺带清掉全文索引里的孤儿条目（fts_doc 没有外键约束，要自己维护）
+    db.execute("DELETE FROM fts_doc WHERE id NOT IN (SELECT id FROM nodes)", [])?;
+
+    Ok(expired.len() as i64)
 }
 
 /// 列出回收站里的内容。

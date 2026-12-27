@@ -16,11 +16,13 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-// 样式统一在这里引入，顺序即优先级：全局变量 → 目录树 → 编辑器 → 预览
+// 样式统一在这里引入，顺序即优先级：全局变量 → 目录树 → 编辑器 → 预览 → 代码高亮 → 命令面板
 import './styles/global.css';
 import './styles/tree.css';
 import './styles/editor.css';
 import './styles/preview.css';
+import './styles/code.css';
+import './styles/command.css';
 
 // 找到 index.html 里预留的挂载点
 const container = document.getElementById('root');

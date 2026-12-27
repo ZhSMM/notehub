@@ -192,6 +192,14 @@ export interface WikilinkTarget {
  */
 export type ExportFormat = 'md' | 'zip';
 
+/** 应用设置 */
+export interface SettingsDto {
+  /** 是否把 UUID 回写进用户文件（关掉后外部新建的文件只能用路径标识） */
+  writeBackIds: boolean;
+  /** 回收站保留天数；0 = 永不自动清理 */
+  trashRetentionDays: number;
+}
+
 /** 导入结果报告 */
 export interface ImportReport {
   /** 成功导入的条目数 */

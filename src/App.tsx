@@ -34,7 +34,9 @@ import { BackupPanel } from './components/backup/BackupPanel';
 import { EditorPane } from './components/editor/EditorPane';
 import { PreviewPane } from './components/preview/PreviewPane';
 import { StatusBar } from './components/common/StatusBar';
+import { CommandPalette } from './components/common/CommandPalette';
 import { ConflictDialog } from './components/common/ConflictDialog';
+import { SettingsPanel } from './components/common/SettingsPanel';
 import { ToastHost } from './components/common/ToastHost';
 import { Toolbar } from './components/common/Toolbar';
 import { SearchPanel } from './components/search/SearchPanel';
@@ -51,6 +53,7 @@ import { useTagStore } from './store/tagStore';
 import { useTreeStore } from './store/treeStore';
 import { useUiStore } from './store/uiStore';
 import { useWikilinkStore } from './store/wikilinkStore';
+import { preloadLanguages } from './components/preview/highlight';
 
 /** 启动阶段 */
 type AppPhase = 'loading' | 'welcome' | 'ready';
@@ -85,6 +88,12 @@ export default function App() {
     // 组件卸载后不要再 setState（React 会警告）
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+
+    // 代码高亮的语言包是**动态加载**的（highlight.js 的语言模块太大，
+    // 不可能全打进首屏）。这里先把它们加载好，
+    // 用户打开带代码块的笔记时就能直接看到高亮，而不是先白一片再变色。
+    // 不 await：就算加载失败，也不该挡住应用启动。
+    void preloadLanguages();
 
     // 记录"已经处理过哪个库"，避免命令返回和事件通知各做一遍同样的活
     const appliedPath = { current: null as string | null };
@@ -220,8 +229,11 @@ export default function App() {
       <BackupPanel />
       <StarredPanel />
       <TrashPanel />
+      <SettingsPanel />
       {/* 外部修改冲突对话框（只在真的冲突时才渲染内容） */}
       <ConflictDialog />
+      {/* 命令面板（Ctrl+K 唤起；没打开时不渲染任何东西） */}
+      <CommandPalette />
       <ToastHost />
     </div>
   );

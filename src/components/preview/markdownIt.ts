@@ -30,6 +30,12 @@ import MarkdownIt from 'markdown-it';
 import anchor from 'markdown-it-anchor';
 import taskLists from 'markdown-it-task-lists';
 import type { WikilinkLookup } from '../../store/wikilinkStore';
+// 注意这里的 `.ts` 后缀：不是笔误。
+//   前端的单元测试用 Node 自带的**类型剥离**直接跑 .ts 文件，
+//   Node 的模块解析要求相对路径**带扩展名**（包里用不带扩展名的写法，
+//   在 Node 里会报 ERR_MODULE_NOT_FOUND）。
+//   tsconfig 开了 allowImportingTsExtensions 才允许这么写（因为本项目 noEmit）。
+import { highlightCode, normalizeLanguage } from './highlight.ts';
 
 /**
  * 生成标题锚点的 slug。
@@ -174,6 +180,53 @@ export function sourceLinePlugin(md: MarkdownIt): void {
 }
 
 /**
+ * 代码块渲染规则：给代码上色，同时**保住 data-src-line**。
+ *
+ * 【为什么不能直接用 markdown-it 的 `highlight` 选项】
+ *   markdown-it 的 fence 规则里有一段这样的逻辑：
+ *   ```js
+ *   if (highlighted.indexOf('<pre') === 0) { return highlighted + '\n'; }
+ *   ```
+ *   也就是说，只要 `highlight` 回调返回的字符串**以 `<pre` 开头**，
+ *   markdown-it 就把它**原样吐出去**，**不会**再往 `<pre>` 上加 token 的属性。
+ *   而 `data-src-line` 正是加在 token 上的 —— 这么写的话，
+ *   代码块就**悄悄丢掉**了源码行号，滚动同步遇到代码块时会定位错，
+ *   而且不会报任何错。
+ *
+ *   所以这里**自己写 fence 渲染规则**：手动把 token.attrs 拼回去，
+ *   再把高亮后的代码放进去。
+ *
+ * 【为什么语言是在"渲染时"判断的，而不是"创建渲染器时"】
+ *   代码高亮的语言模块是**动态加载**的（highlight.js 的语言包很大，
+ *   不可能全部打进首屏）。如果创建渲染器时就决定"这个语言不支持"，
+ *   那等语言加载完了，代码块还是不会高亮。
+ *   所以 normalizeLanguage 在**每次渲染**的时候问一次"现在准备好了吗"。
+ */
+function installFenceRenderer(md: MarkdownIt): void {
+  // 直接赋值给 rules.fence，TypeScript 会自动推断出 tokens / idx 的类型
+  md.renderer.rules.fence = (tokens, idx) => {
+    const token = tokens[idx];
+    const info = token.info ? md.utils.unescapeAll(token.info).trim() : '';
+    const lang = normalizeLanguage(info);
+    const highlighted = highlightCode(token.content, lang);
+
+    // 把 token 上的属性一个个拼出来（跳过 class —— class 我们自己拼，免得出现两个 class）
+    const attrs: string[] = [];
+    for (const [name, value] of token.attrs ?? []) {
+      if (name === 'class') {
+        continue;
+      }
+      attrs.push(`${md.utils.escapeHtml(name)}="${md.utils.escapeHtml(value)}"`);
+    }
+    // data-src-line 就在这里被保住 —— 滚动同步全靠它
+    const attrString = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
+
+    const langClass = lang ? ` class="language-${lang}"` : '';
+    return `<pre${attrString} class="hljs"><code${langClass}>${highlighted}</code></pre>\n`;
+  };
+}
+
+/**
  * 创建渲染器。
  *
  * 为什么要用工厂函数而不是直接导出一个常量？
@@ -210,6 +263,9 @@ export function createMarkdownRenderer(resolve?: WikilinkResolver): MarkdownIt {
 
   // 源码行号：给块级元素加 data-src-line（滚动同步要用）
   md.use(sourceLinePlugin);
+
+  // 代码高亮：自己写 fence 规则，保住 data-src-line 的同时给代码上色
+  installFenceRenderer(md);
 
   return md;
 }

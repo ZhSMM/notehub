@@ -19,7 +19,10 @@
  *   命令：
  *     targets              列出可调试的页面目标
  *     eval <js>            执行一段 JS 并打印结果（JSON）
+ *     eval-file <文件>      从文件读 JS 再执行（避开 PowerShell 引号转义）
  *     shot <输出文件>      截图保存为 PNG
+ *     type <毫秒> <文本>    模拟持续输入（造"外部修改冲突"场景用）
+ *     key <组合键>          模拟按键，如 key ctrl+k / key Enter / key ArrowDown
  *     shell                交互模式：一次连接，连续执行 eval / shot
  *
  * 【前提】
@@ -31,6 +34,42 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const PORT = Number(process.env.CDP_PORT || 9333);
+
+/**
+ * 特殊键的 code / 虚拟键码。
+ *
+ * 普通的字母键可以直接按 `Key${大写}` 和 `charCodeAt` 算出来，
+ * 但 Enter / 方向键这些不行，得查表。
+ */
+const KEY_SPECS = {
+  Enter: { code: 'Enter', vk: 13 },
+  Escape: { code: 'Escape', vk: 27 },
+  Tab: { code: 'Tab', vk: 9 },
+  Backspace: { code: 'Backspace', vk: 8 },
+  ArrowDown: { code: 'ArrowDown', vk: 40 },
+  ArrowUp: { code: 'ArrowUp', vk: 38 },
+  ArrowLeft: { code: 'ArrowLeft', vk: 37 },
+  ArrowRight: { code: 'ArrowRight', vk: 39 },
+  Space: { code: 'Space', vk: 32 },
+};
+
+/** 修饰键位掩码（和 CDP 的 Input.dispatchKeyEvent 一致） */
+const MODIFIER = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
+
+/** 把 "ctrl+k" 这样的字符串解析成 [键名, 修饰键掩码] */
+function parseCombo(spec) {
+  const parts = spec.split('+').map((p) => p.trim()).filter(Boolean);
+  const key = parts.pop() ?? '';
+  let modifiers = 0;
+  for (const part of parts) {
+    const bit = MODIFIER[part.toLowerCase()];
+    if (bit === undefined) {
+      throw new Error(`不认识的修饰键：${part}`);
+    }
+    modifiers |= bit;
+  }
+  return { key, modifiers };
+}
 
 /** 列出所有可调试目标（页面 / iframe / worker）。 */
 async function listTargets() {
@@ -137,6 +176,37 @@ class Cdp {
     return res.data;
   }
 
+  /**
+   * 模拟一次按键（可带组合键）。
+   *
+   * 【为什么需要它】
+   *   `Input.insertText` 只能"插入文字"，按不出 Ctrl+K 这种快捷键。
+   *   而快捷键正是我们要验的东西（比如命令面板的 Ctrl+K）。
+   *   所以这里用 `Input.dispatchKeyEvent` 发真正的键盘事件：
+   *   必须**先 keyDown 再 keyUp**，只发 keyDown 的话
+   *   浏览器的快捷键处理（比如 preventDefault）不会完整走一遍。
+   *
+   * @param key 键名（'k' / 'Enter' / 'ArrowDown' / 'Escape' …）
+   * @param modifiers 位掩码：Alt=1 Ctrl=2 Meta=4 Shift=8
+   */
+  async pressKey(key, modifiers = 0) {
+    const spec = KEY_SPECS[key] ?? { code: `Key${key.toUpperCase()}`, vk: key.toUpperCase().charCodeAt(0) };
+    const base = {
+      modifiers,
+      key,
+      code: spec.code,
+      windowsVirtualKeyCode: spec.vk,
+      nativeVirtualKeyCode: spec.vk,
+    };
+    await this.send('Input.dispatchKeyEvent', { ...base, type: 'keyDown' });
+    await this.send('Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
+  }
+
+  /** 按下并回车（组合键场景常用） */
+  async pressCombo(key, modifiers = 0) {
+    await this.pressKey(key, modifiers);
+  }
+
   close() {
     this.ws.close();
   }
@@ -198,6 +268,14 @@ if (cmd === 'targets') {
     }
   });
   console.log(`已输入 ${count} 次`);
+} else if (cmd === 'key') {
+  // 模拟按键：key <组合键>   例如 key ctrl+k / key Enter / key ArrowDown
+  const spec = rest.join(' ') || '';
+  const { key, modifiers } = parseCombo(spec);
+  await withPage(async (cdp) => {
+    await cdp.pressKey(key, modifiers);
+  });
+  console.log(`已按下 ${spec}`);
 } else if (cmd === 'shell') {
   // 交互模式：保持同一条连接，省掉反复握手
   const target = await findPageTarget();

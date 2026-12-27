@@ -76,6 +76,32 @@ pub async fn open_vault_impl(
     // 启动文件监听：用户在 VSCode 里改了别的笔记时，界面能自动刷新
     watcher::spawn(app.clone(), root);
 
+    // 自动清理超过保留期的回收站条目。
+    //
+    // 【为什么在开库时做】
+    //   回收站的保留期是一个"时间到了就清理"的策略，
+    //   而应用**不一定**常驻运行（可能几天才开一次）。
+    //   所以清理的触发点选在"打开笔记库"——这是用户一定会在意的时间点，
+    //   而且此刻数据库和磁盘都是刚同步过的，状态最干净。
+    //
+    //   清理失败**不能**影响开库：清理只是 housekeeping，
+    //   失败了顶多多留几个文件在回收站里，不该让用户打不开自己的笔记。
+    {
+        let inner = state.lock();
+        let days = inner.settings.trash_retention_days;
+        if days > 0 {
+            if let (Some(vault), Some(db)) = (&inner.vault, &inner.db) {
+                match crate::services::note_service::purge_expired_trash(vault, db, days) {
+                    Ok(n) if n > 0 => {
+                        tracing::info!("已自动清理 {n} 个超过 {days} 天的回收站条目")
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("自动清理过期回收站条目失败：{e}"),
+                }
+            }
+        }
+    }
+
     tracing::info!("已打开笔记库，扫描耗时 {} ms", started.elapsed().as_millis());
     // 刚刚把库写进状态里，这里一定能取到；取不到说明逻辑有 bug
     let info = vault_info(&state.lock())?;

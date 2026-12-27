@@ -24,7 +24,8 @@
  * list_trash / restore_from_trash / empty_trash / reindex_vault /
  * search / list_tags / nodes_by_tag /
  * toggle_star / list_starred / list_recent / touch_recent /
- * resolve_wikilink / list_note_titles / export_nodes / import_files
+ * resolve_wikilink / list_note_titles / export_nodes / import_files /
+ * save_note_as / get_settings / set_settings / purge_expired_trash
  * 事件：tree-changed（树结构变化广播）
  * ============================================================================
  */
@@ -38,6 +39,7 @@ import type {
   NoteContentDto,
   ReindexReport,
   SearchHitDto,
+  SettingsDto,
   TagDto,
   TrashItemDto,
   VaultInfo,
@@ -483,6 +485,48 @@ export function importFiles(paths: string[], targetUid: string | null): Promise<
  */
 export function saveNoteAs(uid: string, content: string, destPath: string): Promise<string> {
   return call<string>('save_note_as', { uid, content, destPath });
+}
+
+/* ============================================================================
+ *  应用设置
+ * ==========================================================================*/
+
+/**
+ * 读取当前的应用设置。
+ *
+ * 后端签名：get_settings() -> SettingsDto
+ */
+export function getSettings(): Promise<SettingsDto> {
+  return call<SettingsDto>('get_settings');
+}
+
+/**
+ * 修改应用设置（并立即落盘）。
+ *
+ * @param trashRetentionDays 回收站保留天数；不传 = 不改这一项。0 = 永不自动清理
+ * @param writeBackIds 是否回写 UUID；不传 = 不改这一项
+ *
+ * 后端签名：set_settings(trash_retention_days: Option<u32>, write_back_ids: Option<bool>) -> SettingsDto
+ *
+ * 【为什么参数是可选的】
+ *   这样"只改一项"不会把另一项意外清成默认值。
+ */
+export function setSettings(
+  trashRetentionDays?: number,
+  writeBackIds?: boolean,
+): Promise<SettingsDto> {
+  return call<SettingsDto>('set_settings', { trashRetentionDays, writeBackIds });
+}
+
+/**
+ * 立刻清理超过保留期的回收站条目。
+ *
+ * @returns 被删除的条目数
+ *
+ * 后端签名：purge_expired_trash() -> i64
+ */
+export function purgeExpiredTrash(): Promise<number> {
+  return call<number>('purge_expired_trash');
 }
 
 /* ============================================================================

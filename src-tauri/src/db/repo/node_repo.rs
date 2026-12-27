@@ -327,7 +327,7 @@ pub fn list_tags(conn: &Connection) -> AppResult<Vec<(String, i64)>> {
 /// 而树的深度本来就浅（通常 < 10 层），BFS 完全够用。
 pub fn descendants(conn: &Connection, uid: &str) -> AppResult<Vec<NodeRow>> {
     let mut result = Vec::new();
-    // 用队列做 BFS：每轮取出一个节点，把它��孩子加进队列
+    // 用队列做 BFS：每轮取出一个节点，把它的孩子加进队列
     let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     queue.push_back(uid.to_string());
     while let Some(current) = queue.pop_front() {

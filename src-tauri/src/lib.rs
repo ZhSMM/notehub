@@ -14,6 +14,7 @@ pub mod events;
 pub mod fs;
 pub mod models;
 pub mod services;
+pub mod settings;
 pub mod state;
 pub mod text;
 
@@ -36,6 +37,19 @@ pub fn run() {
         .invoke_handler(commands::handler())
         .setup(|app| {
             tracing::info!("NoteHub 启动完成");
+
+            // 应用数据目录（索引数据库和设置文件都放这儿）。
+            //
+            // 【为什么在这里才设置】
+            //   AppState 是在 builder 链里创建的，那时候还没有 app handle，
+            //   拿不到"应用数据目录"这个路径。setup 阶段才有。
+            //
+            //   设置在这里就读进来，是为了让**没打开任何库**的时候，
+            //   设置面板也能显示正确的值。
+            if let Ok(dir) = app.path().app_data_dir() {
+                let state = app.state::<state::AppState>();
+                state.set_app_data_dir(dir);
+            }
 
             // 支持 `notehub.exe <笔记库路径>` 直接打开某个库。
             // 好处有两个：

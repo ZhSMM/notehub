@@ -1,0 +1,152 @@
+/**
+ * ============================================================================
+ * 命令面板（Ctrl+K）的样式
+ * ----------------------------------------------------------------------------
+ * 布局参照 VS Code / Obsidian 的命令面板：
+ *   · 居中的浮层（不是贴边的抽屉）；
+ *   · 上面一个输入框，下面一个候选列表；
+ *   · 底部一行快捷键提示。
+ *
+ * 【为什么用 fixed 定位】
+ *   它是**全局**入口，随时可能被快捷键唤起，
+ *   位置不能受左栏 / 中栏的布局影响，所以相对视口定位。
+ *
+ * 【z-index 为什么定这么高】
+ *   它的层级要盖过回收站、书签、导入导出这些浮层，
+ *   否则面板打开时会从浮层底下钻出来，看不见。
+ * ============================================================================
+ */
+
+.command-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  /* 离顶部留一点距离，不要贴着屏幕边缘 */
+  padding-top: 12vh;
+}
+
+.command-palette__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.command-palette__panel {
+  position: relative;
+  width: min(620px, 92vw);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+/* ---- 输入框那一条 ---- */
+
+.command-palette__input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-muted);
+}
+
+.command-palette__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.command-palette__input::placeholder {
+  color: var(--fg-muted);
+}
+
+/* ---- 候选列表 ---- */
+
+.command-palette__list {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.command-palette__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.command-palette__item--active {
+  background: var(--selected);
+}
+
+.command-palette__item > svg {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+.command-palette__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette__category {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.command-palette__shortcut {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.command-palette__empty {
+  padding: 16px 12px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* ---- 底部提示 ---- */
+
+.command-palette__footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.command-palette__footer-hint {
+  margin-left: auto;
+  color: var(--accent);
+}

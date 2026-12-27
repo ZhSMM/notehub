@@ -1,0 +1,161 @@
+/**
+ * ============================================================================
+ * 代码高亮主题
+ * ----------------------------------------------------------------------------
+ * 【为什么不直接引入 highlight.js 自带的主题文件】
+ *   highlight.js 自带 github.css / github-dark.css 等主题，但它们是**写死的颜色**，
+ *   不会跟着应用的浅色 / 深色主题走。本应用的配色由 global.css 里的
+ *   CSS 变量定义（`--bg` / `--fg` / `--accent` …），
+ *   深色模式是 `@media (prefers-color-scheme: dark)` 触发的。
+ *
+ *   所以这里自己写一份主题：**颜色全部走 CSS 变量**，
+ *   浅色和深色各定义一套（放在 global.css 的两处 `:root` 里），
+ *   于是代码块会跟着系统主题一起变，不需要写两套高亮样式。
+ *
+ * 【类名的来源】
+ *   highlight.js 给每个 token 加上 `hljs-xxx` 的 class（关键字、字符串、注释……），
+ *   这里只需要给这些 class 上色。
+ *
+ * 【和 preview.css 的关系】
+ *   preview.css 管"代码块的盒子"（边框、圆角、padding、背景），
+ *   本文件管"代码块里各个 token 的颜色"。分工清楚，改一边不影响另一边。
+ * ============================================================================
+ */
+
+/* ---- 浅色主题下的代码配色 ---- */
+:root {
+  --code-comment: #6a737d;
+  --code-keyword: #cf222e;
+  --code-string: #0a3069;
+  --code-number: #0550ae;
+  --code-function: #8250df;
+  --code-type: #953800;
+  --code-variable: #953800;
+  --code-tag: #116329;
+  --code-attr: #0550ae;
+  --code-meta: #6e7781;
+  --code-deletion: #82071e;
+  --code-addition: #116329;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --code-comment: #8b949e;
+    --code-keyword: #ff7b72;
+    --code-string: #a5d6ff;
+    --code-number: #79c0ff;
+    --code-function: #d2a8ff;
+    --code-type: #ffa657;
+    --code-variable: #ffa657;
+    --code-tag: #7ee787;
+    --code-attr: #79c0ff;
+    --code-meta: #8b949e;
+    --code-deletion: #ffdcd7;
+    --code-addition: #aff5b4;
+  }
+}
+
+/* ---- 各个 token 的颜色 ---- */
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--code-comment);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-formula {
+  color: var(--code-keyword);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-attribute,
+.hljs-meta .hljs-string {
+  color: var(--code-string);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link,
+.hljs-selector-attr,
+.hljs-selector-pseudo,
+.hljs-template-variable,
+.hljs-variable {
+  color: var(--code-number);
+}
+
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.function_,
+.hljs-section,
+.hljs-name {
+  color: var(--code-function);
+}
+
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in,
+.hljs-selector-class,
+.hljs-params {
+  color: var(--code-type);
+}
+
+.hljs-attr,
+.hljs-property,
+.hljs-selector-id {
+  color: var(--code-attr);
+}
+
+.hljs-meta,
+.hljs-meta .hljs-keyword,
+.hljs-comment .hljs-doctag {
+  color: var(--code-meta);
+}
+
+.hljs-deletion {
+  color: var(--code-deletion);
+}
+
+.hljs-addition {
+  color: var(--code-addition);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 700;
+}
+
+/* ---- 代码块本体 ---- */
+
+/*
+ * 【为什么 pre 上要再写一次 background】
+ *   preview.css 已经给 .markdown-body pre 设了背景。
+ *   这里给 .hljs 再设一次，是为了让**不在 .markdown-body 里**的代码块
+ *   （比如将来在别的面板里复用）也有一样的底色。
+ */
+.hljs {
+  display: block;
+  overflow-x: auto;
+}
+
+.markdown-body pre.hljs {
+  /* 高亮后的代码不加背景色继承，让 token 的底色透出来 */
+  background: var(--bg-subtle);
+}
+
+.markdown-body pre.hljs code {
+  display: block;
+  /* 代码内容本身的颜色 */
+  color: var(--fg);
+  /* 不用 highlight.js 默认的等宽字号，跟随 preview.css 的设定 */
+  font-family: var(--font-mono);
+}

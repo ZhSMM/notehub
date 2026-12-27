@@ -635,3 +635,148 @@ fn 另存为遇到不存在的笔记会报错() {
     assert!(res.is_err(), "uid 不存在时必须报错");
     assert!(!dest.exists(), "失败时不应该留下文件");
 }
+
+// ============================================================================
+// 应用设置 + 回收站保留期
+// ============================================================================
+
+/// 把某个节点的"进回收站时间"往前挪，用来模拟"已经放了很久"。
+///
+/// 【为什么需要这个】
+///   保留期是按**时间**判定的，而测试不可能真的等 30 天。
+///   所以直接把索引里的 trashed_at 改成一个过去的值，
+///   模拟"这条已经在回收站里躺了很久"。
+fn 伪造删除时间(db: &Connection, uid: &str, days_ago: i64) {
+    let one_day_ms = 24 * 60 * 60 * 1000i64;
+    let past = notehub_lib::fs::parser::now_ms() - days_ago * one_day_ms;
+    db.execute(
+        "UPDATE nodes SET trashed_at = ?1 WHERE uid = ?2",
+        rusqlite::params![past, uid],
+    )
+    .unwrap();
+}
+
+/// 设置能存能读，改了再读还是新值。
+#[test]
+fn 设置能存能读() {
+    let dir = TempDir::new().unwrap();
+    let mut settings = notehub_lib::settings::AppSettings::default();
+    settings.trash_retention_days = 7;
+
+    notehub_lib::settings::save(dir.path(), &settings).unwrap();
+    let loaded = notehub_lib::settings::load(dir.path());
+    assert_eq!(loaded.trash_retention_days, 7);
+    assert!(loaded.write_back_ids, "默认应该回写 ID");
+}
+
+/// 超过保留期的回收站条目会被物理删除。
+#[test]
+fn 过期回收站条目会被清掉() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "过期的笔记").unwrap();
+    note_service::delete_to_trash(&vault, &db, &note.uid).unwrap();
+    伪造删除时间(&db, &note.uid, 40); // 40 天前删的
+
+    let removed = note_service::purge_expired_trash(&vault, &db, 30).unwrap();
+    assert_eq!(removed, 1, "应该清掉 1 条");
+
+    // 索引里没有了
+    assert!(notehub_lib::db::repo::node_repo::get_by_uid(&db, &note.uid)
+        .unwrap()
+        .is_none());
+    // 磁盘上也没有了
+    assert!(!vault.root().join("过期的笔记.md").exists());
+    let trash_dir = vault.trash_dir();
+    let leftovers: Vec<_> = std::fs::read_dir(&trash_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(leftovers.is_empty(), "回收站目录应该被清空：{leftovers:?}");
+}
+
+/// 还没到保留期的条目**不能**被清掉（用户还能救回来）。
+#[test]
+fn 没到期的回收站条目不会被清掉() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "刚删的笔记").unwrap();
+    note_service::delete_to_trash(&vault, &db, &note.uid).unwrap();
+    伪造删除时间(&db, &note.uid, 3); // 3 天前删的
+
+    let removed = note_service::purge_expired_trash(&vault, &db, 30).unwrap();
+    assert_eq!(removed, 0, "没到期不该清");
+
+    // 索引和磁盘上都还在
+    assert!(notehub_lib::db::repo::node_repo::get_by_uid(&db, &note.uid)
+        .unwrap()
+        .is_some());
+    let trash_dir = vault.trash_dir();
+    let files = std::fs::read_dir(&trash_dir).unwrap().count();
+    assert_eq!(files, 1, "回收站里应该还有那个文件");
+}
+
+/// 保留期设成 0（永不自动清理）时，什么都不清。
+#[test]
+fn 保留期为0时什么都不清() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "很旧的笔记").unwrap();
+    note_service::delete_to_trash(&vault, &db, &note.uid).unwrap();
+    伪造删除时间(&db, &note.uid, 9999); // 一万年前删的
+
+    let removed = note_service::purge_expired_trash(&vault, &db, 0).unwrap();
+    assert_eq!(removed, 0, "保留期 0 = 永不清理");
+    assert!(notehub_lib::db::repo::node_repo::get_by_uid(&db, &note.uid)
+        .unwrap()
+        .is_some());
+}
+
+/// 删掉一个**文件夹**时，里面的笔记也跟着进回收站；
+/// 清理时它们要一起被清掉（不能只清一半，剩下"孤儿"记录）。
+#[test]
+fn 清理过期条目时文件夹里的笔记一起清掉() {
+    let (_vd, _ad, vault, db) = setup();
+    let folder = note_service::create_folder(&vault, &db, None, "项目").unwrap();
+    let note = note_service::create_note(&vault, &db, Some(&folder.uid), "周报").unwrap();
+
+    note_service::delete_to_trash(&vault, &db, &folder.uid).unwrap();
+    伪造删除时间(&db, &folder.uid, 40);
+    伪造删除时间(&db, &note.uid, 40);
+
+    let removed = note_service::purge_expired_trash(&vault, &db, 30).unwrap();
+    assert_eq!(removed, 2, "文件夹和里面的笔记都要清掉");
+
+    assert!(notehub_lib::db::repo::node_repo::get_by_uid(&db, &note.uid)
+        .unwrap()
+        .is_none());
+    // 回收站目录也空了
+    let trash_dir = vault.trash_dir();
+    let files = std::fs::read_dir(&trash_dir).unwrap().count();
+    assert_eq!(files, 0, "回收站应该被清空");
+}
+
+/// 回收站本来就是空的时候，清理不该报错。
+#[test]
+fn 空回收站清理不报错() {
+    let (_vd, _ad, vault, db) = setup();
+    assert_eq!(note_service::purge_expired_trash(&vault, &db, 30).unwrap(), 0);
+}
+
+/// 清理之后，全文索引里不能留下孤儿条目（fts_doc 没有外键约束）。
+#[test]
+fn 清理后全文索引不留孤儿() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "会被删的笔记").unwrap();
+    note_service::delete_to_trash(&vault, &db, &note.uid).unwrap();
+    伪造删除时间(&db, &note.uid, 40);
+
+    note_service::purge_expired_trash(&vault, &db, 30).unwrap();
+
+    let orphans: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM fts_doc WHERE id NOT IN (SELECT id FROM nodes)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "全文索引不该留下孤儿条目");
+}

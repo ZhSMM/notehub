@@ -25,11 +25,14 @@
 | F3 | Markdown 编辑：分屏源码编辑 + 实时预览，滚动同步 | P0 | ✅ 已完成 |
 | F4 | 全文搜索：标题 + 正文，跨目录，跳转命中处 | P1 | ✅ 已完成 |
 | F5 | 标签：多标签 + 按标签筛选 | P1 | ✅ 已完成 |
-| F6 | 回收站：删除进回收站，可还原 | P1 | ✅ 已完成（可清空） |
+| F6 | 回收站：删除进回收站，可还原 | P1 | ✅ 已完成（可清空，支持保留期自动清理） |
 | F7 | 导入导出：Markdown 文件 / 整个库打包成 ZIP | P1 | ✅ 已完成 |
 | F8 | 双向链接 `[[标题]]`、书签、最近打开 | P1（因 UUID 解耦而成立） | ✅ 已完成 |
+| F9 | 代码高亮（Markdown 代码块按语言着色） | P1 | ✅ 已完成 |
+| F10 | 命令面板（Ctrl+K 统一入口 + 模糊搜索） | P1 | ✅ 已完成 |
+| F11 | 回收站保留期自动清理 + 应用设置面板 | P1 | ✅ 已完成 |
 
-**实现状态一栏的读法**：✅ 表示代码已落地**并且有自动化测试覆盖**（后端 64 个测试全绿），
+**实现状态一栏的读法**：✅ 表示代码已落地**并且有自动化测试覆盖**（后端 76 个测试全绿），
 不是"代码写了个大概"。尚未实现的部分一律写进 §15，不在这里含糊。
 
 ### 1.3 非目标（本版本明确不做）
@@ -545,6 +548,26 @@ restore_from_trash(uid):
 
 **清空回收站**：物理删除 `.notehub/trash/` 下的内容 + 清理 DB 记录（INV-3：只有这一步会真删用户文件，必须二次确认）。
 
+**保留期自动清理**（`purge_expired_trash(vault, db, retention_days)`）：
+
+```
+1. retention_days == 0（"永不"）→ 直接返回 0，一个文件都不动
+2. 查出所有 trashed_at 早于「现在 − retention_days」的节点
+3. 逐个物理删除（先删磁盘文件，再删 DB 行；FTS 靠触发器同步）
+4. 返回清理条数
+```
+
+两个容易出错的点：
+
+- **删文件夹时，子节点也会被级联删掉**：`nodes.parent_uid` 上有 `ON DELETE CASCADE`，
+  所以"累加每条 `DELETE` 的影响行数"会**少算**。返回计数按 `expired.len()` 算才对。
+  （这个 bug 是被集成测试"清理时文件夹里的笔记一起清掉"抓出来的。）
+- **先删磁盘再删 DB**：反过来的话，DB 行没了但文件还在，磁盘上会留下"查无此节点"的孤儿文件。
+
+**触发时机**：**打开笔记库时**（`open_vault_impl` 末尾）。应用不一定常驻，
+靠"开库时清一次"既省事又保证用户一打开应用就会跑到；
+也可以在设置面板里点「立即清理过期条目」手动触发。
+
 ### 6.5 导入导出
 
 | 方向 | 格式 | 行为 |
@@ -644,28 +667,33 @@ notehub/
 │  │  ├─ dragStore.ts             拖拽过程中的临时状态
 │  │  ├─ wikilinkStore.ts         标题 → uid 映射缓存（双链用）
 │  │  ├─ recentStore.ts           最近打开列表
+│  │  ├─ commandStore.ts          命令面板的开关状态
+│  │  ├─ settingsStore.ts         应用设置（回收站保留期等）
 │  │  └─ syncStore.ts             编辑器/预览 DOM 句柄 + 同步开关
 │  ├─ components/
 │  │  ├─ tree/     TreePanel.tsx, TreeNode.tsx, RecentSection.tsx
 │  │  ├─ editor/   EditorPane.tsx, CodeMirrorSetup.ts
-│  │  ├─ preview/  PreviewPane.tsx, markdownIt.ts（双链插件 + 源码行号插件）, frontMatter.ts
+│  │  ├─ preview/  PreviewPane.tsx, markdownIt.ts（双链插件 + 源码行号插件 + 自定义 fence）, frontMatter.ts, highlight.ts（代码高亮）
 │  │  ├─ search/   SearchPanel.tsx, snippet.ts
 │  │  ├─ star/     StarredPanel.tsx
 │  │  ├─ backup/   BackupPanel.tsx
 │  │  ├─ trash/    TrashPanel.tsx
 │  │  ├─ welcome/  WelcomeScreen.tsx
 │  │  └─ common/   Toolbar.tsx, StatusBar.tsx, ToastHost.tsx, ConfirmDialog.tsx,
-│  │               ConflictDialog.tsx（外部修改冲突三选一）, InlineInput.tsx（内联输入框）,
-│  │               vaultPicker.ts
+│  │               ConflictDialog.tsx（外部修改冲突三选一）, CommandPalette.tsx（Ctrl+K）,
+│  │               SettingsPanel.tsx, InlineInput.tsx（内联输入框）, vaultPicker.ts
 │  ├─ hooks/
 │  │  ├─ useAutoSave.ts            800ms 防抖自动保存
 │  │  ├─ useTreeEvents.ts          订阅后端 tree-changed 事件
 │  │  ├─ useScrollSync.ts          编辑器 ↔ 预览滚动同步（胶水层）
 │  │  ├─ useExternalChangeWatch.ts 外部改动检测：静默重载 / 弹冲突
-│  │  └─ useKeyboardShortcuts.ts   快捷键
+│  │  └─ useKeyboardShortcuts.ts   快捷键（含 Ctrl+K）
 │  ├─ lib/
-│  │  └─ scrollSync.ts             滚动同步的纯算法（零 import，可直接测）
-│  └─ styles/                     global / tree / preview
+│  │  ├─ scrollSync.ts             滚动同步的纯算法（零 import，可直接测）
+│  │  ├─ fuzzy.ts                  模糊匹配（命令面板用，零 import，可直接测）
+│  │  ├─ commands.ts               命令注册表（每次打开面板现算）
+│  │  └─ createTarget.ts           "新建物放在哪"的公共规则
+│  └─ styles/                     global / tree / preview / code / command
 ├─ tests/
 │  └─ frontend/                   前端单元测试（node --test，不进打包产物）
 └─ src-tauri/
@@ -678,6 +706,7 @@ notehub/
       ├─ lib.rs                    run()：插件注册、状态初始化、命令注册
       ├─ error.rs                  AppError（统一错误模型）
       ├─ state.rs                  AppState 与全局写锁
+      ├─ settings.rs               应用设置（读写 settings.json）
       ├─ models/
       │  ├─ mod.rs                 NodeRow、NodeKind、内部模型
       │  └─ dto.rs                 前后端传输用的 DTO（camelCase）
@@ -702,8 +731,8 @@ notehub/
       │  ├─ wikilink_service.rs    双链解析（见 §6.6）
       │  └─ backup_service.rs      导入导出（MD / ZIP，见 §6.5）
       ├─ commands/
-      │  ├─ mod.rs                 命令注册表（26 条）
-      │  └─ node.rs  vault.rs  search.rs  wikilink.rs  backup.rs
+      │  ├─ mod.rs                 命令注册表（29 条）
+      │  └─ node.rs  vault.rs  search.rs  wikilink.rs  backup.rs  settings.rs
       └─ events.rs                 AppEvent 定义与广播
 ```
 
@@ -732,7 +761,7 @@ notehub/
 
 ### 8.1 命令清单
 
-> 下表与 `src-tauri/src/commands/mod.rs` 里注册的清单**逐条对应**（共 26 条）。
+> 下表与 `src-tauri/src/commands/mod.rs` 里注册的清单**逐条对应**（共 29 条）。
 > 凡是"规划中但还没实现"的，都放在 §15 待决问题里，不混进契约表——
 > 否则前端同学照着表写代码会以为接口已经存在。
 
@@ -764,8 +793,11 @@ notehub/
 | `export_nodes` | `uids: Vec<String>, format: ExportFormat, dest_path: String` | `String` | 导出，返回产物路径 |
 | `import_files` | `paths: Vec<String>, target_uid: Option<String>` | `ImportReport` | 导入；`target_uid = None` 表示导入到库根 |
 | `save_note_as` | `uid: String, content: String, dest_path: String` | `String` | 把指定内容另存为一个**新文件**，返回写出的路径 |
+| `get_settings` | — | `SettingsDto` | 读取应用设置（回收站保留期、是否回写 ID） |
+| `set_settings` | `trash_retention_days: Option<u32>, write_back_ids: Option<bool>` | `SettingsDto` | 修改设置并**立即落盘**；参数是 `Option`，不传 = 不改这一项 |
+| `purge_expired_trash` | — | `i64` | 立刻清理超过保留期的回收站条目，返回清理条数 |
 
-**四个容易踩的参数语义**
+**五个容易踩的参数语义**
 
 1. `move_node` 的 `new_parent_uid = None` 是"**移到库根**"，不是"保持原父目录"。
    同级重排时前端必须显式把当前父目录的 uid 传进来，否则会意外把节点甩到根层级。
@@ -778,6 +810,10 @@ notehub/
    冲突对话框里"我的版本"是**编辑器里的当前内容**，
    用检测冲突那一刻的快照会丢掉用户之后又打的字。
    `dest_path` 同样是前端弹原生对话框拿到的。
+5. `set_settings` 的两个参数都是 `Option`：
+   这样"只改回收站保留期"不会把"是否回写 ID"意外清成默认值。
+   后端**先写磁盘、写成功了再改内存**，
+   写失败时内存里的值保持原样，界面显示的设置和磁盘上的设置始终一致。
 
 ### 8.2 DTO 示例
 
@@ -922,12 +958,75 @@ content 字符串
 - 没有做"按比例同步"的降级路径——`token.map` 为 null 的块（html_block 等）直接跳过，
   极端情况下两端行号会错位，但不会崩。
 
-### 9.4 命令面板（Ctrl+K）· **尚未实现**
+### 9.4 命令面板（Ctrl+K）
 
-规划中的统一入口：新建笔记、新建文件夹、切换视图模式、按标签筛选、跳转最近打开、导出、重建索引。
-当前这些能力分散在顶栏工具栏、左栏分区和浮层里，命令面板留到二期。
+**为什么要有它**
+原来这些能力散落在顶栏工具栏、左栏分区和各个浮层里：
+"新建笔记"在左栏、"切换视图"在顶栏、"重建索引"在顶栏最右边……
+鼠标要跑好几个地方，键盘用户更是完全没法用。
+命令面板把它们收拢到一个输入框里：**打几个字 → 模糊匹配 → 回车执行**。
 
-### 9.5 双链的前端实现
+**结构**（`src/components/common/CommandPalette.tsx`）
+
+```
+命令注册表（lib/commands.ts）──┐
+                               ├─→ 面板：输入框 + 候选列表 + 底部快捷键提示
+全量笔记标题（后端）───────────┘
+```
+
+- **命令注册表是函数不是常量**（`buildCommands()`）：命令的**可用性**取决于当前状态
+  （"收藏当前笔记"要求已经打开了一篇笔记），行为也取决于当前选中项
+  （"新建笔记"要建到哪里）。写成常量数组的话，这些信息在模块加载时就固化了。
+  所以**每次打开面板现算一遍**。
+- **搜索笔记用 `list_note_titles()`**：树的缓存是懒加载的（只有展开过的节点），
+  而标题表是全量的——和双链用的是同一份数据源。
+- **两种模式**：浏览模式（找命令 / 找笔记）和标题模式
+  （选了「新建笔记」之后输入的是"新笔记叫什么"）。
+  切过去时清空原查询词，避免用户以为搜索没反应。
+
+**模糊搜索**（`src/lib/fuzzy.ts`）
+子序列匹配：用户想找「Tauri 架构」，可能只敲 "taur"、"t 架"、甚至 "ta架构"——
+只要候选串里能**按顺序**挑出这些字符就算命中。
+打分规则：连续命中加分更多、词首命中加分、开头命中加分最多、候选串越短越靠前。
+这个算法是**纯函数、零依赖**，可以直接在 Node 里跑单元测试。
+
+**为什么自己写而不用现成的库**
+现成的命令面板库（cmdk 之类）要额外装一个依赖，
+而且它们大多假设"列表是外部传进来的"，而这里的候选要每次打开时现算。
+
+### 9.5 代码高亮
+
+**选型：highlight.js 而不是 Shiki**（§15 的 Q6）
+- Shiki：语法最准（和 VS Code 同一套 TextMate 语法），但是 **WASM**，
+  要异步加载、体积大（几百 KB 起），离线场景还得自己缓存 wasm；
+- highlight.js：纯 JS，**同步**调用，只注册常用语言的话打包体积只涨几十 KB。
+
+本地优先的应用要照顾"没有网络"和"打开要快"这两件事，所以选 highlight.js。
+
+**语言包是动态加载的**（`import('highlight.js/lib/languages/rust')`）：
+全量有 190+ 种语言，全部打进首屏太大。所以：
+- 启动时 `preloadLanguages()` 把常用语言加载好（不 await，失败不挡启动）；
+- 渲染时 `normalizeLanguage(info)` 问一次"这个语言准备好了吗"——
+  **在渲染时判断而不是创建渲染器时判断**，
+  否则语言加载完了代码块还是不高亮（要等下一次重渲染才变）。
+
+**自定义 fence 渲染规则：为什么不能直接用 markdown-it 的 `highlight` 选项**
+markdown-it 的 fence 规则里有这么一段：
+```js
+if (highlighted.indexOf('<pre') === 0) { return highlighted + '\n'; }
+```
+只要 `highlight` 回调返回的字符串**以 `<pre` 开头**，markdown-it 就把它**原样吐出去**，
+**不会**再往 `<pre>` 上加 token 的属性。而 `data-src-line` 正是加在 token 上的——
+这么写的话，代码块就**悄悄丢掉**了源码行号，滚动同步遇到代码块时会定位错，
+而且**不会报任何错**。所以自己写 fence 规则，手动把 `token.attrs` 拼回去。
+
+**主题**（`src/styles/code.css`）
+highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深色走。
+本应用的配色由 `global.css` 的 CSS 变量定义，深色模式是
+`@media (prefers-color-scheme: dark)` 触发的。所以自己写一份主题：
+颜色全部走 CSS 变量，浅色深色各定义一套，代码块于是跟着系统主题一起变。
+
+### 9.6 双链的前端实现
 
 **标题映射缓存**：双链渲染时要判断"目标存不存在"。如果每渲染一个双链就调一次
 `resolve_wikilink`，一篇有 20 个双链的笔记就会发 20 次请求。所以：
@@ -971,15 +1070,15 @@ content 字符串
 
 | 层级 | 工具 | 覆盖内容 | 现状 |
 | --- | --- | --- | --- |
-| Rust 单元测试 | `cargo test` | front-matter 解析/序列化往返、未知字段保留、文件名清洗、**FTS MATCH 串转义**、**CJK 分词展开**、路径安全（防 `../` 穿越） | ✅ 32 个 |
+| Rust 单元测试 | `cargo test` | front-matter 解析/序列化往返、未知字段保留、文件名清洗、**FTS MATCH 串转义**、**CJK 分词展开**、路径安全（防 `../` 穿越）、**设置文件的读写与容错** | ✅ 37 个 |
 | Rust 集成测试 | `cargo test` + `tempfile` | 虚拟 Vault：扫描建索引 → CRUD → 搜索 → 回收站还原 → 重建索引后数据一致 | ✅ 7 个（主线） |
-| Rust 集成测试（外围能力） | 同上 | 双链 / 导入导出 / 书签 / 最近打开，见 `tests/advanced_features.rs` | ✅ 25 个 |
-| 前端单元测试 | `node --test` + Node 类型剥离 | markdown-it 双链插件渲染、`data-src-line` 源码行号、滚动同步的二分查找与视口定位，见 `tests/frontend/` | ✅ 17 个 |
+| Rust 集成测试（外围能力） | 同上 | 双链 / 导入导出 / 书签 / 最近打开 / **设置与回收站保留期**，见 `tests/advanced_features.rs` | ✅ 32 个 |
+| 前端单元测试 | `node --test` + Node 类型剥离 | markdown-it 双链插件渲染、`data-src-line` 源码行号、滚动同步的二分查找与视口定位、**代码高亮**、**模糊搜索**、**新建目标规则**，见 `tests/frontend/` | ✅ 31 个 |
 | React 组件测试 | jsdom + Testing Library | 面板交互、双链点击、Toast 行为 | ❌ 未搭建（先不装 jsdom 这一个依赖） |
-| **端到端（真实界面）** | **WebView2 的 CDP 调试端口** | 连进应用自己的 WebView：读真实 DOM、点真实按钮、截真实画面。双链 / 书签 / 导入导出 / 滚动同步 / 状态栏计数 / 命令行启动 / 外部修改冲突 / 大文档性能 | ✅ 见 [附录 E](#附录-e--界面验收cdp)，16 份脚本 + 3 份场景编排 |
+| **端到端（真实界面）** | **WebView2 的 CDP 调试端口** | 连进应用自己的 WebView：读真实 DOM、点真实按钮、截真实画面。双链 / 书签 / 导入导出 / 滚动同步 / 状态栏计数 / 命令行启动 / 外部修改冲突 / 大文档性能 / **代码高亮 / 命令面板 / 设置面板** | ✅ 见 [附录 E](#附录-e--界面验收cdp)，23 份脚本 + 4 份场景编排 |
 | **端到端（原生对话框）** | **Win32 消息** | Windows 原生「另存为 / 打开」框：叫出对话框 → 写路径 → 点确认 → 验产物落盘 | ✅ 见附录 E.4，`run-native-dialog-scenario.ps1` |
-| 端到端（WebdriverIO） | `tauri-driver` + WebdriverIO | 自动化跑 §14 的 22 步清单 | ❌ 尚未搭建（上面那条已经能覆盖大部分交互，暂不引新依赖） |
-| **一致性验收** | 手测脚本 | 见 §14 自测清单 | ✅ 22 步**全部**已在真机上验过 |
+| 端到端（WebdriverIO） | `tauri-driver` + WebdriverIO | 自动化跑 §14 的 26 步清单 | ❌ 尚未搭建（上面那条已经能覆盖大部分交互，暂不引新依赖） |
+| **一致性验收** | 手测脚本 | 见 §14 自测清单 | ✅ 清单已就绪（26 步，已在真机上验过） |
 
 **前端测试为什么不用 jsdom**：要测的都是"纯函数 + 字符串"——markdown-it 渲染、
 双链标题表查询、滚动同步的行号查找——不需要真 DOM。所以把滚动同步的算法抽到了
@@ -1003,6 +1102,11 @@ content 字符串
     填路径点「保存」后 ZIP 落盘且子目录结构保留（`甲/`、`乙/` 都在）；
     点「导入」弹出「打开」框，选文件后提示"导入 1 个文件"，树里和磁盘上都多出那篇笔记。
     （做法见附录 E.4——UIA 走不通，最后是用 Win32 消息打通的。）
+12. ✅ 代码高亮：带语言的代码块出现 `hljs-keyword` / `hljs-string` / `hljs-title` 等 token；
+    没标语言的退化成纯文本（不乱标）；**代码块仍然带 `data-src-line`**（滚动同步靠它）。
+13. ✅ 命令面板：Ctrl+K 打开 → 列出 17 条命令 → 输入关键词能收窄 → 回车真的执行了
+    （验的是「切换到预览模式」，执行后主区变成 `.panes--preview`）。
+14. ✅ 设置面板：能打开 → 保留期预设正确高亮 → 点「90 天」后 `settings.json` 里真的变成 90。
 
 ---
 
@@ -1070,6 +1174,14 @@ content 字符串
 21. ✅ 把一个**和库里某篇完全相同**的文件拖进来导入 → 库里多出一篇 "xxx (2).md"，
     原来的 `xxx.md` 内容一个字节都没变，两篇笔记的 id 不同。
 22. ✅ 编辑器滚到中间 → 预览区同步滚到对应位置；把同步开关关掉 → 预览不再跟随。
+23. ✅ 笔记里写一段 ```rust 代码 → 预览里关键字、字符串、函数名都被着色；
+    代码块仍然带 `data-src-line`（滚动同步对代码块也生效）。
+24. ✅ 按 Ctrl+K → 命令面板打开，列出全部命令；输入关键词能收窄；
+    选中「切换到预览模式」回车 → 主区真的变成预览模式。
+25. ✅ 顶栏「设置」→ 面板列出回收站保留期预设（7 / 30 / 90 / 永不）；
+    点「90 天」→ `%APPDATA%/com.notehub.desktop/settings.json` 里真的变成 90。
+26. ✅ 删一篇笔记进回收站 → 把它的时间改成"很久以前" → 开库 → 它被自动清理
+    （索引里没有、磁盘上也没有）；还没到期的另一篇不受影响。
 
 ### 14.1 GUI 验收为什么能做到自动化
 
@@ -1098,14 +1210,15 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | --- | --- | --- | --- |
 | Q1 | 应用名与包名 | `NoteHub` / `com.notehub.desktop` | 改包名会换掉索引数据库的数据目录（`%APPDATA%\com.notehub.desktop\`），用户要重新打开库 |
 | Q2 | 前端框架 | React 19 | 换 Vue 要重写全部 `src/components` 与 `src/store` |
-| Q3 | 回收站保留期 | 尚未实现自动清理（手动"清空回收站"） | 要在 `note_service::empty_trash` 旁边加一个按时间清理的定时任务 |
+| Q3 | 回收站保留期 | **30 天**（可改：7 / 30 / 90 天 / 永不）；开库时自动清理过期条目 | 改成"每周定时清理"要在应用常驻时加一个定时任务 |
 | Q4 | 首次扫描是否回写 UUID 到用户文件 | **开**（`ScanOptions::write_back_ids`） | 关掉后外部新建的节点只能用路径标识，重命名会让引用失效 |
 | Q5 | 是否支持多库窗口 | 一期单库 | 要把 `AppState` 里的 vault/db 从"单例"改成"按窗口 id 索引" |
-| Q6 | 代码高亮用 Shiki 还是 highlight.js | 尚未实现 | 渲染层加一个插件即可，但要处理 WASM 加载与体积 |
+| Q6 | 代码高亮用 Shiki 还是 highlight.js | **highlight.js**（纯 JS、同步、体积小；语言包动态加载，只注册常用语言） | 换成 Shiki 要处理 WASM 加载与离线缓存，代码块渲染会变成异步 |
 | Q7 | 拖拽库 | **原生 HTML5 Drag & Drop**（不引 `@dnd-kit`） | 换成 `@dnd-kit` 的话，`TreeNode.tsx` 的拖拽事件要重写 |
 | Q8 | 双链歧义的处理 | 指向**最近更新**的那个同名笔记，并返回 `ambiguous = true` 提示前端 | 改成"提示用户手动选择"需要前端加一个选择弹层 |
 | Q9 | 导入时目标位置被占用 | 自动加序号（`名字 (2).md`），**绝不覆盖** | 想改成"提示用户改名"需要前端在导入前先做一次冲突预检 |
 | Q10 | 外部修改冲突的默认选项 | **不设默认项**：三选一弹窗（重新载入 / 保留我的（危险色）/ 另存为（主推）），按 Esc 什么都不做 | 想改成"默认高亮重新载入"或"允许静默重载"要改 `ConflictDialog.tsx` 与 `useExternalChangeWatch.ts` |
+| Q11 | 应用设置存在哪 | `%APPDATA%/com.notehub.desktop/settings.json`（独立 JSON，不进索引库） | 放进 SQLite 的 `app_settings` 表也行，但"重建索引"会误伤用户偏好 |
 
 ---
 
@@ -1148,7 +1261,8 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | 前端 | `react` + `react-dom` | 19.x | UI 框架 |
 | 前端 | `typescript` + `vite` | 5.x / 7.x | 类型系统与构建 |
 | 编辑器 | `@codemirror/state` `@codemirror/view` `@codemirror/lang-markdown` `@codemirror/search` | 6.x | 编辑器内核 |
-| 渲染 | `markdown-it` | 14.x | 预览渲染（双链是自写插件） |
+| 渲染 | `markdown-it` | 14.x | 预览渲染（双链是自写插件；**代码块也是自写渲染规则**，见 §9.5） |
+| 高亮 | `highlight.js` | 11.13.0 | 代码高亮（纯 JS；语言包动态 `import()`，只注册常用语言） |
 | 状态 | `zustand` | 5.x | 前端状态 |
 | 图标 | `lucide-react` | 0.400.x | 界面图标 |
 
@@ -1157,7 +1271,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | 候选 | 为什么没用 |
 | --- | --- |
 | `@dnd-kit/core` | 树拖拽用**原生 HTML5 Drag & Drop** 就够了，少一个依赖少一份心智负担（D7 补充决定） |
-| `highlight.js` / `Shiki` | 代码高亮留给二期；一期先把"能用的笔记软件"做扎实 |
+| `Shiki` | 代码高亮最终选了 highlight.js（纯 JS、体积小、离线友好）；Shiki 要处理 WASM 加载与离线缓存，代码块渲染会变成异步（§15 Q6） |
 | `serde_yaml` | 已被官方归档，且不保证 `Mapping` 的插入顺序（我们要原样保留用户字段顺序） |
 | `notify-debouncer-full` | 自己写去抖更可控，且能复用"自写登记簿"机制避免事件回环 |
 
@@ -1179,10 +1293,16 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | 换编辑器（CodeMirror → Monaco） | `src/components/editor/*` + `src/hooks/useScrollSync.ts` + `src/lib/scrollSync.ts` | §9.3 |
 | 改滚动同步的对齐算法 | `src/lib/scrollSync.ts`（纯算法，零依赖，改完直接跑 `pnpm test:frontend`） | §9.3 |
 | 加新的 markdown 插件 | `src/components/preview/markdownIt.ts`（插件目前内联在这个文件里） | §9.3 |
-| 实现双向链接的显示样式 | `src/components/preview/markdownIt.ts` 的 `wikilinkPlugin` + `services/wikilink_service.rs` 的解析 + `src/store/wikilinkStore.ts` 的标题表 | §6.6、§9.5 |
+| 改代码块长什么样 | `src/components/preview/markdownIt.ts` 的 `installFenceRenderer` + `src/styles/code.css` | §9.5 |
+| 加一种高亮语言 / 换高亮引擎 | `src/components/preview/highlight.ts`（语言注册 + 动态 import） | §9.5、§15 Q6 |
+| 改命令面板里有哪些命令 | `src/lib/commands.ts` 的 `buildCommands()` | §9.4 |
+| 改模糊搜索的打分规则 | `src/lib/fuzzy.ts`（纯函数，改完直接跑 `pnpm test:frontend`） | §9.4 |
+| 改"新建物放到哪"的规则 | `src/lib/createTarget.ts` 的 `resolveCreateTarget` | §9.1 |
+| 实现双向链接的显示样式 | `src/components/preview/markdownIt.ts` 的 `wikilinkPlugin` + `services/wikilink_service.rs` 的解析 + `src/store/wikilinkStore.ts` 的标题表 | §6.6、§9.6 |
 | 改树的 UI 交互（拖拽/右键菜单） | `src/components/tree/*` | §9.1、§9.2 |
-| 加一种应用设置 | `commands/vault.rs`（读写）+ `settings.json` 存储 + `src/components/common/SettingsPanel.tsx` | §8.1 |
-| 改回收站保留期 / 清理策略 | `services/note_service.rs` 的 `delete_to_trash` / `empty_trash` | D6、§6.4 |
+| 加一种应用设置 | `src-tauri/src/settings.rs`（读写）+ `src-tauri/src/commands/settings.rs`（暴露）+ `src/components/common/SettingsPanel.tsx` | §8.1 |
+| 改回收站保留期 / 清理策略 | `src-tauri/src/services/note_service.rs` 的 `delete_to_trash` / `empty_trash` / `purge_expired_trash` | D6、§6.4 |
+| 改"什么时候自动清理过期条目" | `src-tauri/src/commands/vault.rs` 的 `open_vault_impl`（开库时触发） | D6、§6.4 |
 | 加导入导出格式 | `services/backup_service.rs`（`export` / `import`）+ `commands/backup.rs` | §6.5 |
 | 调整性能（扫描慢/搜索慢） | `fs/scanner.rs`（扫描）、`text.rs`（查询串构造）、`db/repo/node_repo.rs`（索引） | §10 |
 | 改双链的匹配规则（歧义怎么处理） | `services/wikilink_service.rs` 的 `resolve` | §6.6 |
@@ -1213,6 +1333,14 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 17. 冲突对话框的三个选项各自会丢掉什么？为什么"另存为"是主推按钮而"保留我的"要标成危险色？
 18. "重新载入"时，为什么不能直接改 store 里的 `content`？编辑器（CodeMirror）和 store 哪个才是真相？
     「请求 + 回执」模式的两步分别由谁执行？
+19. 代码高亮为什么选 highlight.js 而不是 Shiki？各自的取舍是什么？
+20. markdown-it 的 `highlight` 选项明明能返回 HTML，为什么这里还要自己写一套 fence 渲染规则？
+21. 命令面板的命令表为什么写成函数 `buildCommands()`，而不是一个常量数组？
+22. 模糊搜索（子序列匹配）为什么自己写，不引现成的 cmdk 之类的库？
+23. 应用设置为什么存独立的 `settings.json`，而不是放进 SQLite 索引库？
+24. 回收站过期条目的自动清理，触发点为什么是"打开笔记库"这个时刻？
+25. `purge_expired_trash` 的返回计数为什么按 `expired.len()` 算，而不是累加每条 `DELETE` 的影响行数？
+26. 修改设置时为什么"先落盘、再改内存"？反过来会怎样？
 
 <details>
 <summary>参考答案（点击展开）</summary>
@@ -1255,6 +1383,44 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
     第一步 `requestExternalContent(内容)` 把请求写进 store；
     第二步 `EditorPane`（它手里握着 CodeMirror 视图）真正替换文档，
     再调 `applyExternalContent(内容)` 把镜像同步回去，最后 `clearExternalContentRequest()` 清掉请求。
+19. **highlight.js** 是纯 JS 实现，语言包可以按需 `import()` 动态加载，
+    打包体积只增加约 60KB，离线也能用。
+    **Shiki** 用 WASM 跑 TextMate 语法引擎，着色更准，但体积大一到几个 MB，
+    而且 WASM 文件离线环境还要额外缓存。离线桌面软件用 WASM 不划算，所以选 highlight.js。
+    代价是语法定义不如 TextMate 全，个别冷门语言着色不完美——本地笔记场景够用。
+20. markdown-it 的 `highlight` 选项如果返回的字符串**以 `<pre` 开头**，
+    markdown-it 会把它**原样吐出**，不再走自己的渲染流程——
+    于是 `token.attrs` 上挂的 `data-src-line`（源码行号）就丢了。
+    而滚动同步全靠 `data-src-line` 定位：行号没了，同步就会静默错位
+    （编辑器在 A 处，预览却跳到 B 处，且不报任何错）。
+    所以这里手写 `installFenceRenderer`：自己拼 `<pre>` + `<code>`，
+    并把 `token.attrs` 里的 `data-src-line` 手动贴回去。
+21. 因为**每条命令能不能用，取决于当前状态**：「切换到编辑模式」在已经是编辑模式时没有意义，
+    「收藏 / 取消收藏当前笔记」得看当前笔记收藏了没有，「按标签筛选」得看有没有选中的标签。
+    常量数组是写死的快照，打开面板时就过期了；`buildCommands()` 每次打开现算，
+    拿到的永远是"此刻真的能用"的命令。
+22. cmdk 是个完整的命令面板组件（带自己的样式、渲染、键盘管理），
+    而这里只需要"一个打分函数"：把候选过滤 + 排序。
+    自己写 `fuzzyMatch` / `fuzzySearch` 两个纯函数只有几十行、零依赖、零 import，
+    能直接跑 `node --test`，不引依赖就没有升级与体积包袱。
+23. 因为 SQLite 索引库是**派生产物**——它随时可能被删掉重建（§14 第 14 步就是删掉 .db 重开）。
+    把用户偏好（回收站保留 30 天）放进去，重建索引时会被顺手清掉；
+    而且"保留期"是**应用级**的，不属于任何一个笔记库，换库之后还得是 30 天。
+    所以它单独存 `%APPDATA%/com.notehub.desktop/settings.json`，
+    与 Vault、与索引库都无关。
+24. 因为**应用不一定常驻**。桌面软件通常开着就一整天，但用户可能几天不开。
+    如果靠定时器清理，就得在应用活着的时候定期跑；靠"开库时清理"则只要用户打开应用就一定会跑到，
+    而且省掉了"应用在后台被唤醒"这类设计负担。代价是：一个长期不打开应用的用户，
+    过期条目会在他下次打开时才被清掉——但对回收站来说，这个延迟完全可以接受。
+25. 因为 `nodes.parent_uid` 上有 **`ON DELETE CASCADE`**：
+    删掉一个文件夹时，它下面的子节点会被数据库**级联删掉**，
+    那条 `DELETE` 的"影响行数"不等于 1。而按 `expired.len()`（要清理的条目总数）算，
+    得到的才是"用户能看到被清掉了几条"的正确答案。
+    这个 bug 是被集成测试（清理时文件夹里的笔记一起清掉）抓出来的——累加会少算。
+26. 反过来的话（先改内存再落盘），一旦写文件失败，内存里的值已经变了，
+    界面上显示的是"新值"，磁盘上还是"旧值"，用户重启应用发现设置又变回去了，
+    **而应用从来没告诉过他保存失败**。
+    先落盘再改内存：写失败就直接返回错误，内存一动不动，界面和磁盘始终一致。
 
 </details>
 
@@ -1316,9 +1482,17 @@ node scripts/cdp.mjs eval-file test.mjs   # 执行一段 JS
 | `check-14-bigdoc-perf.mjs` | 一万字文档的滚动同步性能（延迟 / 长任务 / 掉帧） |
 | `check-15-open-backup.mjs` | 打开「导入 / 导出」面板并点某个入口（把原生对话框叫出来） |
 | `check-16-import-result.mjs` | 导入完成后的提示条与目录树 |
+| `check-17-code-highlight.mjs` | 代码高亮：token 类别、无语言时的降级、**代码块保留 `data-src-line`** |
+| `check-18-command-palette.mjs` | 命令面板：Ctrl+K 打开、命令条数、过滤收窄、快捷键提示 |
+| `check-18b-palette-exec.mjs` | 命令面板：输入关键词后候选是否只剩目标命令 |
+| `check-19-settings.mjs` | 设置面板：保留期预设的高亮状态、ID 回写开关、立即清理按钮 |
+| `check-19b-open-settings.mjs` | 顶栏「设置」按钮 → 面板真的出现 |
+| `check-19c-pick-retention.mjs` | 点「90 天」→ 高亮切过去 + 提示条「设置已保存」 |
+| `check-19d-restore-and-purge.mjs` | 恢复 30 天 + 点「立即清理过期条目」→ 走通前端→后端→磁盘整条链路 |
 | `run-conflict-scenario.ps1` | **冲突场景的端到端编排**（造场景 → 断言 → 截图），`-Action reload\|keepmine` |
 | `run-native-dialog-scenario.ps1` | **原生文件对话框的端到端编排**（叫出对话框 → 填路径 → 确认 → 验产物），`-Mode export\|import` |
-| `prepare-test-vault.ps1` | 重建界面验收用的测试夹具（含 20,685 字的长笔记） |
+| `run-new-features-scenario.ps1` | **三个新功能的端到端编排**（代码高亮 → 命令面板 → 设置面板），`pwsh scripts/run-new-features-scenario.ps1` |
+| `prepare-test-vault.ps1` | 重建界面验收用的测试夹具（含 20,685 字的长笔记、含 Rust 代码块） |
 | `list-windows.ps1` | 列出桌面上的顶层窗口（找原生对话框用的小工具） |
 
 ### E.4 原生文件对话框：UIA 走不通，Win32 消息走得通
@@ -1365,6 +1539,24 @@ CDP 点不到。这条缺口是这样补上的：
    再用 rAF 数**掉帧**——这样结论是可复现的数字，而不是"我感觉挺顺"。
 8. **CodeMirror 只渲染看得见的行**：拿 `.cm-content` 的 `innerText.length` 当文档字数会严重偏小
    （2 万字的文档只量到 2 千多）。文档规模要以**文件**为准。
+9. **markdown-it 的 `highlight` 选项返回 `<pre` 开头会丢掉 `token.attrs`**：
+   markdown-it 会把它当"已经渲染好的 HTML"原样吐出，`data-src-line`（源码行号）就没了，
+   滚动同步会**静默错位**。所以代码块自己写渲染规则（§9.5）。
+10. **React 受控输入框不能直接改 `.value`**：命令面板的搜索框、设置面板的输入框都一样，
+    必须走"原生 setter + 派发 `input` 事件"才能触发 React 的 `onChange`。
+11. **Node 的类型剥离要求相对路径 import 必须带 `.ts` 扩展**：
+    `import { x } from './foo'` 会报 `ERR_UNSUPPORTED_NODE_TYPESCRIPT_SYNTAX`，
+    要写 `from './foo.ts'`。为此在 `tsconfig.json` 开了 `allowImportingTsExtensions`（配合 `noEmit`）。
+12. **PowerShell 的 here-string 里含 ``` 会被吃掉**：`@"..."@` 会解释反引号，
+    夹具脚本里要写 Markdown 代码块时必须用 `@'...'@`（单引号版不解释转义）。
+13. **一段乱码（U+FFFD）要整串替换**：只替换第一个会留下残余，
+    替换两次还会撞出"改名名是"这类重复字——最后得用精确字符串替换收尾。
+    排查办法是按**码点**定位：`[char]0xFFFD`。
+14. **长编排脚本会被 300 秒超时掐断**：一个脚本里串太多步骤时，
+    后半段根本没执行。正确做法是把长编排**拆成几段短命令**分别跑，
+    每段自己读自己的输出——宁可多跑两次，也不要"看起来跑完了"其实没跑。
+15. **应用运行时日志文件被占用**：`gui-run.log` 正在被进程写，`rm` 会失败。
+    先 `Stop-Process` 掉应用再删。
 
 ---
 

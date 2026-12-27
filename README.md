@@ -7,7 +7,7 @@
 ## 它是什么
 
 - **笔记就是标准的 `.md` 文件**，放在你自己选的目录里。可以用 Git 管理，可以用任何编辑器打开，不被应用锁死。
-- 应用提供**树形目录**、**分屏编辑 + 实时预览**、**全文搜索**（中文可用）、**标签**、**回收站**、**双向链接 `[[标题]]`**、**书签**、**最近打开**、**导入导出**、**编辑器↔预览滚动同步**。
+- 应用提供**树形目录**、**分屏编辑 + 实时预览**、**全文搜索**（中文可用）、**标签**、**回收站**（可设保留期自动清理）、**双向链接 `[[标题]]`**、**书签**、**最近打开**、**导入导出**、**编辑器↔预览滚动同步**、**代码高亮**、**命令面板 Ctrl+K**、**应用设置面板**。
 - SQLite 索引放在系统应用数据目录，**不在你的笔记库里**。索引是派生数据，删了可以从文件重建，笔记不会丢。
 - **你的用户语义（书签、笔记 ID）都写在文件里**，不是只存在数据库里。删掉索引重建，书签还在。
 
@@ -18,7 +18,7 @@
 下载 [Releases 里的安装包](https://github.com/ZhSMM/notehub/releases/tag/v0.1.0)：
 
 ```
-NoteHub_0.1.0_x64-setup.exe     ← NSIS 安装包，2.57 MiB，Windows x64
+NoteHub_0.1.0_x64-setup.exe     ← NSIS 安装包，2.63 MiB，Windows x64
 ```
 
 双击安装 → 桌面出现 "NoteHub" 图标 → 启动后点"打开笔记库"选一个目录即可。
@@ -48,7 +48,7 @@ pnpm tauri build
 > 再用 NSIS 生成安装包。实测 Rust release 编译约 2 分半钟。
 > NSIS 工具链首次使用会从 GitHub 下载（约 20MB）到 `%LOCALAPPDATA%\tauri\NSIS`；
 > 如果网络不通，它会复用已缓存的版本。
-> 产物是 2.57 MiB 的 `NoteHub_0.1.0_x64-setup.exe`，
+> 产物是 2.63 MiB 的 `NoteHub_0.1.0_x64-setup.exe`，
 > 想放上去给别人下载的话，可以用 `gh release create` 挂成 Release。
 
 ### 直接打开某个笔记库
@@ -91,28 +91,31 @@ notehub/
 ├─ scripts/
 │  ├─ make-icons.ps1         图标生成脚本
 │  ├─ cdp.mjs                零依赖 CDP 客户端（连进应用的 WebView 做界面验收）
-│  ├─ check-*.mjs            十六份界面验收脚本
+│  ├─ check-*.mjs            二十三份界面验收脚本
 │  ├─ run-conflict-scenario.ps1  外部修改冲突场景的端到端编排
 │  ├─ run-native-dialog-scenario.ps1  原生文件对话框的端到端编排
+│  ├─ run-new-features-scenario.ps1   三个新功能的端到端编排（高亮/命令面板/设置）
 │  ├─ prepare-test-vault.ps1     重建界面验收用的测试夹具
 │  ├─ list-windows.ps1            列出桌面顶层窗口（找原生对话框用）
 ├─ src/                      前端（React）
 │  ├─ api/                   类型化 IPC 封装（client.ts 是唯一 invoke 入口）
 │  ├─ store/                 Zustand 状态（tree / editor / ui / search / tag / drag
-│  │                         / wikilink / recent / sync）
+│  │                         / wikilink / recent / sync / command / settings）
 │  ├─ components/
 │  │  ├─ tree/               目录树、最近打开分区
 │  │  ├─ editor/             CodeMirror 编辑器
-│  │  ├─ preview/            markdown-it 预览 + 双链插件 + 源码行号插件
+│  │  ├─ preview/            markdown-it 预览 + 双链插件 + 源码行号插件 + 代码高亮
 │  │  ├─ search/             全文搜索面板
 │  │  ├─ star/               书签面板
 │  │  ├─ backup/             导入导出面板
 │  │  ├─ trash/              回收站浮层
 │  │  └─ common/             工具栏 / 状态栏 / 确认框 / 冲突弹窗 / Toast / 内联输入框
+│  │                         / 命令面板 / 设置面板
 │  ├─ hooks/                 useAutoSave / useTreeEvents / useScrollSync
 │  │                         / useExternalChangeWatch …
-│  ├─ lib/                   scrollSync.ts（滚动同步的纯算法，零依赖可测）
-│  └─ styles/
+│  ├─ lib/                   零依赖纯算法：scrollSync（滚动同步）/ fuzzy（模糊搜索）
+│  │                         / commands（命令表）/ createTarget（新建目标规则）
+│  └─ styles/                全局样式 + code.css（高亮主题）/ command.css
 ├─ tests/
 │  └─ frontend/               前端单元测试（node --test）
 └─ src-tauri/                 后端（Rust）
@@ -124,6 +127,7 @@ notehub/
 │     ├─ lib.rs              启动装配
 │     ├─ error.rs            统一错误模型
 │     ├─ state.rs            全局状态
+│     ├─ settings.rs         应用设置（读写 settings.json）
 │     ├─ models/             DTO 与内部模型
 │     ├─ db/                 SQLite schema 与仓储层
 │     ├─ fs/                 路径 / front-matter / 原子写 / 扫描 / 监听
@@ -132,6 +136,47 @@ notehub/
 │     ├─ commands/           Tauri 命令（薄层）
 │     └─ events.rs           事件定义
 ```
+
+## 本轮新增的三块功能
+
+### 代码高亮
+
+笔记里写 ```` ```rust ```` 这样的代码块，预览里会自动着色（关键字、字符串、函数名、类型……）。
+
+用的是 **highlight.js**（纯 JS）。之所以不选更"准"的 Shiki：Shiki 跑的是 WASM 版 TextMate 引擎，
+体积大一个量级，而且 WASM 文件在离线环境还要额外缓存——桌面软件用 WASM 不划算。
+代价是个别冷门语言着色不完美；没写语言名的代码块会退化成纯文本（不乱标）。
+
+> ⚠️ 代码块的高亮是**自己写的渲染规则**（`src/components/preview/markdownIt.ts` 的 `installFenceRenderer`），
+> 不是 markdown-it 自带的 `highlight` 选项。原因：后者返回的 HTML 只要以 `<pre` 开头，
+> markdown-it 就原样吐出，`data-src-line`（源码行号）会丢——**滚动同步会静默错位且不报错**。
+
+### 命令面板（Ctrl+K）
+
+按 `Ctrl+K` 打开，能干的事包括：新建笔记 / 新建文件夹 / 保存 / 收藏切换 / 切换三种视图 /
+打开搜索 / 打开书签 / 打开回收站 / 打开导入导出 / 打开设置 / 重建索引 / 按标签筛选。
+
+- 列表上半部分是**笔记**（按标题模糊匹配），下半部分是**命令**；
+- `↑` `↓` 选，`Enter` 执行，`Esc` 关闭；
+- 命令表是**函数**（`src/lib/commands.ts` 的 `buildCommands()`）而不是常量数组——
+  因为每条命令能不能用取决于当前状态（现在已经是编辑模式了，"切换到编辑模式"就没意义）。
+
+模糊搜索是自己写的零依赖纯函数（`src/lib/fuzzy.ts`），没引 cmdk 之类的现成库。
+
+### 应用设置面板
+
+顶栏「设置」按钮打开，目前能改两样：
+
+| 设置 | 取值 | 说明 |
+| --- | --- | --- |
+| 回收站保留期 | 7 / 30 / 90 天 / 永不 | 超过这个天数的回收站条目会被**物理删除**（不可恢复）。默认 30 天，0 = 永不自动清理 |
+| 把 UUID 回写进笔记文件 | 开 / 关 | 关掉后，重命名时双链与书签更容易失效 |
+
+设置存在 `%APPDATA%/com.notehub.desktop/settings.json`，**不在笔记库里，也不在索引库里**
+（索引库随时可能被删掉重建，用户偏好放进去会被顺手清掉）。
+
+> 自动清理的触发点是**打开笔记库**那个时刻，不是定时器——应用不一定常驻，
+> 靠"开库时清一次"既省事又保证用户一打开应用就会跑到。
 
 ## 分层铁律
 
@@ -146,12 +191,12 @@ notehub/
 
 | 项目 | 结果 |
 | --- | --- |
-| 后端测试 | 64 个全绿（32 单元 + 32 集成） |
-| 前端测试 | 17 个全绿（`pnpm test:frontend`） |
+| 后端测试 | 76 个全绿（37 单元 + 32 集成 + 7 集成） |
+| 前端测试 | 31 个全绿（`pnpm test:frontend`） |
 | 前端类型检查 | `tsc --noEmit` 零错误 |
-| 前端构建 | `vite build` 通过（1657 模块，2.3s） |
-| Rust release 编译 | 2 分 34 秒 |
-| NSIS 安装包 | `NoteHub_0.1.0_x64-setup.exe`，2.57 MiB |
+| 前端构建 | `vite build` 通过（1699 模块，3.23s） |
+| Rust release 编译 | 1 分 40 秒 |
+| NSIS 安装包 | `NoteHub_0.1.0_x64-setup.exe`，2.63 MiB |
 | 冷启动扫描（3 篇示例笔记） | 4 ms |
 | 索引重建（删掉 .db 后重开） | 自动重建，UUID 保持不变 |
 | 外部改动实时同步 | 运行中新建 .md → 日志 `检测到外部改动，已同步 1 个节点` → UUID v7 自动回写进 front-matter |
@@ -174,7 +219,7 @@ node scripts/cdp.mjs eval-file test.mjs  # 执行一段 JS（从文件读，避�
 ```
 
 `scripts/cdp.mjs` 是**零依赖**的极简 CDP 客户端（只用 Node 22+ 自带的全局 `WebSocket`），
-`scripts/check-*.mjs` 是十六份验收脚本。这条路**不需要后台桌面**，适合做无人值守的界面回归。
+`scripts/check-*.mjs` 是二十三份验收脚本。这条路**不需要后台桌面**，适合做无人值守的界面回归。
 
 **第一次跑之前**先重建测试夹具（`gui-test-vault/` 是本地临时目录，不进版本库）：
 
@@ -211,6 +256,9 @@ pwsh scripts/run-native-dialog-scenario.ps1 -Mode import   # 导入：打开框 
 | **一万字文档的滚动同步** | 20,685 字长笔记（201 个预览块）：打开 133ms；同步延迟 110–118ms（含 100ms 防抖，实际计算 10–18ms）；连续滚 61 步 1215ms，**长任务 0 个**、74 帧 / 理论满帧 73 帧（不丢帧） |
 | 状态栏计数 | 6 节点/5 笔记 → 7 节点/6 笔记，**自动刷新** |
 | 命令行启动 | `notehub.exe <库路径>` 直接进主界面（不进欢迎页） |
+| **代码高亮** | 代码块出现 `hljs-keyword` / `hljs-title` / `hljs-string` / `hljs-variable` / `hljs-built_in` 等 token；没标语言的不着色；**代码块仍带 `data-src-line`** |
+| **命令面板 Ctrl+K** | 面板打开 → 17 条命令、输入框自动聚焦、底部有快捷键提示；输入「视图」收窄到 1 条；输入「预览」回车 → **主区真的变成预览模式**（`.panes--preview`） |
+| **设置面板** | 顶栏「设置」→ 面板出现 → 保留期 4 个预设（7 / 30 / 90 / 永不）且当前值高亮 → 点「90 天」→ `%APPDATA%/com.notehub.desktop/settings.json` 真的变成 90 → 点「立即清理过期条目」→ 提示「没有超过保留期的条目」（前端→后端→磁盘整条链路通） |
 
 ### 这一轮 GUI 验收抓出来的问题
 
@@ -253,12 +301,12 @@ cargo test --offline   # 单元测试 + 集成测试（用临时目录当虚拟�
 cargo clippy           # 静态检查
 ```
 
-当前 **32 个单元测试 + 32 个集成测试全部通过**（64 个）。
+当前 **37 个单元测试 + 32 个集成测试 + 7 个集成测试全部通过**（76 个）。
 
 集成测试分两个文件：
 
 - `tests/note_lifecycle.rs`（7 个）——笔记主线：完整生命周期、同名加后缀、移动防环、拖到库根、清空回收站、中文全文检索、重建索引后笔记不丢。
-- `tests/advanced_features.rs`（25 个）——本轮新增的外围能力：双链解析/歧义/按文件名回退、导出 md 与 zip 的目录结构、导入不覆盖同名文件（大小写不敏感也算同名）、zip-slip 路径穿越防护、id 冲突重新分配、书签落盘与重建索引后不丢、最近打开的排序与上限。
+- `tests/advanced_features.rs`（32 个）——外围能力：双链解析/歧义/按文件名回退、导出 md 与 zip 的目录结构、导入不覆盖同名文件（大小写不敏感也算同名）、zip-slip 路径穿越防护、id 冲突重新分配、书签落盘与重建索引后不丢、最近打开的排序与上限、**应用设置的存取与容错**、**回收站保留期清理**（到期清掉 / 未到期保留 / 保留期为 0 不清 / 文件夹里的笔记一起清 / 清理后全文索引不留孤儿）。
 
 覆盖的关键场景：路径穿越拦截、front-matter 未知字段保留、坏 YAML 不丢内容、原子写覆盖、扫描幂等性、重建索引后 ID 不变、中文分词展开与 FTS 语法转义、祖先判断方向、移动防环、回收站还原与清空、导入导出的目录结构与命名。
 
@@ -273,7 +321,7 @@ cargo clippy           # 静态检查
 pnpm test:frontend
 ```
 
-当前 **17 个测试全部通过**（`tests/frontend/frontend.test.ts`），跑的是 Node 自带的
+当前 **31 个测试全部通过**（`tests/frontend/frontend.test.ts`），跑的是 Node 自带的
 `node --test` + Node 25 的**类型剥离**（直接跑 `.ts`，不用编译）。
 
 | 覆盖的东西 | 为什么值得测 |
@@ -281,6 +329,9 @@ pnpm test:frontend
 | 双链渲染：存在 / 不存在 / 别名 / **属性转义** / 不误伤普通链接 / 空 `[[]]` | 双链标题是用户文本，属性没转义就能把 HTML 标签打穿 |
 | `data-src-line` 源码行号 | 滚动同步全靠它定位，错了就是"滚到 A 处预览跳到 B 处" |
 | 二分查找（4 例）+ 视口定位（2 例） | 边界最容易错：行号落在两块之间该取哪个 |
+| **代码高亮**：注册语言后真的着色 / 没标语言时降级纯文本 / **语言名不进 class 属性**（防注入）/ **代码块保留 `data-src-line`** | 语言名来自用户写的 Markdown，直接拼进 `class` 就是注入漏洞 |
+| **模糊搜索**（5 例）：子序列命中 / 顺序不对不命中 / 连续命中得分更高 / 开头命中得分更高 / 短的候选排前面 | 命令面板的排序规则全靠它 |
+| **新建目标规则**（3 例）：没选 → 库根 / 选中文件夹 → 建在里面 / 选中笔记 → 建到它所在的文件夹 | 这条规则以前在两个组件里各写了一遍，容易改漏一边 |
 
 **没装 jsdom 的原因**：要测的都是"纯函数 + 字符串"，不需要真 DOM。
 装一个 jsdom 只为跑几个纯函数不划算——所以把滚动同步的算法抽到了
@@ -296,8 +347,8 @@ pnpm test:frontend
 | 搞清楚某个设计为什么这么做 | [DESIGN.md §2 核心设计决策](./DESIGN.md) |
 | 知道前端能调用哪些后端接口 | [DESIGN.md §8 IPC 契约](./DESIGN.md) 或 `src/api/client.ts` 顶部注释 |
 | 加一个新功能，该动哪几个文件 | [DESIGN.md 附录 C · 改动对照表](./DESIGN.md) |
-| 检验自己是不是真读懂了 | [DESIGN.md 附录 D · 理解自测题](./DESIGN.md)（18 题，附答案） |
-| 手动走一遍验收流程 | [DESIGN.md §14 · 自测清单](./DESIGN.md)（22 步） |
+| 检验自己是不是真读懂了 | [DESIGN.md 附录 D · 理解自测题](./DESIGN.md)（26 题，附答案） |
+| 手动走一遍验收流程 | [DESIGN.md §14 · 自测清单](./DESIGN.md)（26 步） |
 
 ## 已知限制
 
@@ -309,4 +360,7 @@ pnpm test:frontend
 - **双链不支持 `[[#当前文档内标题]]`**（锚点式双链），只支持 `[[标题]]` 与 `[[标题|别名]]`。
 - **导入只支持选文件，不支持选目录**：整库迁移靠"导出 ZIP → 导入 ZIP"。
 - **文件夹的书签存在侧车文件** `.notehub/meta.json` 里（文件夹没法写 front-matter）。
-- 代码高亮、命令面板（Ctrl+K）、回收站自动保留期清理**尚未实现**。
+- **代码高亮用的是 highlight.js**，语法定义不如 Shiki/TextMate 全，个别冷门语言着色不完美；
+  没标语言的代码块会退化成纯文本（不乱标）。
+- **回收站的自动清理触发点是"打开笔记库"**：应用长期不开时，过期条目会一直留着，
+  直到你下次打开应用才被清掉。

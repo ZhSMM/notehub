@@ -18,6 +18,7 @@
  *   Ctrl+\   在 编辑 / 分屏 / 预览 三种模式间循环
  *   Ctrl+F   打开 / 关闭全文搜索面板
  *   Ctrl+P   聚焦全文搜索框（面板没开就先打开它）
+ *   Ctrl+K   打开 / 关闭命令面板
  *
  * 用到的后端 API
  * ----------------------------------------------------------------------------
@@ -27,6 +28,7 @@
 
 import { useEffect } from 'react';
 import { useEditorStore } from '../store/editorStore';
+import { useCommandStore } from '../store/commandStore';
 import { useUiStore } from '../store/uiStore';
 import { SEARCH_INPUT_ID } from '../components/search/SearchPanel';
 
@@ -35,6 +37,7 @@ export function useKeyboardShortcuts(): void {
   const cycleViewMode = useUiStore((state) => state.cycleViewMode);
   const isSearchOpen = useUiStore((state) => state.isSearchOpen);
   const setSearchOpen = useUiStore((state) => state.setSearchOpen);
+  const toggleCommandPalette = useCommandStore((state) => state.toggle);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -67,6 +70,13 @@ export function useKeyboardShortcuts(): void {
         return;
       }
 
+      // Ctrl+K —— 打开 / 关闭命令面板
+      if (key === 'k') {
+        event.preventDefault();
+        toggleCommandPalette();
+        return;
+      }
+
       // Ctrl+P —— 聚焦全文搜索框
       if (key === 'p') {
         event.preventDefault();
@@ -87,5 +97,5 @@ export function useKeyboardShortcuts(): void {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [save, cycleViewMode, isSearchOpen, setSearchOpen]);
+  }, [save, cycleViewMode, isSearchOpen, setSearchOpen, toggleCommandPalette]);
 }

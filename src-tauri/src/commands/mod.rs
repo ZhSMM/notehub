@@ -11,6 +11,7 @@
 pub mod backup;
 pub mod node;
 pub mod search;
+pub mod settings;
 pub mod vault;
 pub mod wikilink;
 
@@ -49,6 +50,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         backup::export_nodes,
         backup::import_files,
         backup::save_note_as,
+        settings::get_settings,
+        settings::set_settings,
+        settings::purge_expired_trash,
     ]
 }
 

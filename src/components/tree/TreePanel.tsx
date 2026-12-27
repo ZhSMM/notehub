@@ -35,6 +35,7 @@ import { useEditorStore } from '../../store/editorStore';
 import { useTagStore } from '../../store/tagStore';
 import { useTreeStore, ROOT_KEY } from '../../store/treeStore';
 import { useUiStore } from '../../store/uiStore';
+import { resolveCreateTarget } from '../../lib/createTarget';
 import { InlineInput } from '../common/InlineInput';
 import { RecentSection } from './RecentSection';
 import { TreeNode } from './TreeNode';
@@ -86,26 +87,11 @@ export function TreePanel() {
   /**
    * 计算「新建物应该放在哪里」。
    *
-   * 规则见文件头注释。这里返回 null 表示"放在库根"。
+   * 规则见 lib/createTarget.ts 的文件头注释。
+   * 这里直接调那个公共函数——命令面板（lib/commands.ts）也要用同一套规则，
+   * 写两遍的话改了一处忘了另一处就会出现"建的位置不一样"的怪问题。
    */
-  const resolveTarget = (): { parentUid: string | null; label: string } => {
-    const selected = selectedUid ? nodes[selectedUid] : undefined;
-    if (!selected) {
-      return { parentUid: null, label: '库根' };
-    }
-    if (selected.kind === 0) {
-      // 选中的是文件夹 → 就建在它里面
-      return { parentUid: selected.uid, label: selected.title || selected.slug };
-    }
-    // 选中的是笔记 → 建在它所在的文件夹里（笔记的 parentUid 就是那个文件夹）
-    const parent = selected.parentUid ? nodes[selected.parentUid] : undefined;
-    return {
-      parentUid: selected.parentUid,
-      label: parent ? parent.title || parent.slug : '库根',
-    };
-  };
-
-  const target = resolveTarget();
+  const target = resolveCreateTarget(nodes, selectedUid);
 
   /** 提交新建 */
   const handleCreate = async (title: string) => {

@@ -37,7 +37,11 @@ New-Item -ItemType Directory -Path "$vault\甲" -Force | Out-Null
 New-Item -ItemType Directory -Path "$vault\乙" -Force | Out-Null
 
 # ---- 1. 欢迎.md：正文里放四种双链 ----
-$welcome = @"
+# 【为什么用单引号 here-string（@'...'@）】
+#   内容里有 Markdown 的代码围栏 ``` —— 在双引号 here-string 里，
+#   反引号是 PowerShell 的转义符，三个连着会被吃掉。
+#   单引号 here-string 是**完全字面**的，一个字符都不解释。
+$welcome = @'
 ---
 title: 欢迎
 tags:
@@ -53,7 +57,24 @@ updated: 2026-12-27T05:35:23.508+00:00
 - 不存在的：[[根本不存在的笔记]]
 - 别名：[[Tauri 架构|看看架构]]
 - 同名的：[[读书笔记]]
-"@
+
+## 代码高亮
+
+下面这段 Rust 代码应该被着色（关键字是红的、字符串是蓝的）：
+
+```rust
+fn main() {
+    let name = "NoteHub";
+    println!("hello, {}", name);
+}
+```
+
+再来一段没标语言的，应该退化成纯文本：
+
+```
+plain text, no language
+```
+'@
 Set-Content -Path "$vault\欢迎.md" -Value $welcome -Encoding utf8 -NoNewline
 
 # ---- 2. 一篇普通笔记（用来验"存在的双链"跳转）----

@@ -12,29 +12,14 @@
 //! 标准库的 Mutex 在线程 panic 时会被"毒化"（poisoned），之后每次加锁都要
 //! 处理 `PoisonError`。parking_lot 没有这个概念，代码更干净。
 
+use std::path::{Path, PathBuf};
+
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::Connection;
 
 use crate::error::{AppError, AppResult};
 use crate::fs::vault::Vault;
-
-/// 应用设置。
-#[derive(Debug, Clone)]
-pub struct AppSettings {
-    /// 是否把 UUID 回写进用户文件。
-    ///
-    /// 默认开启——这是"重命名后引用不失效"的前提（见 DESIGN.md §D2）。
-    /// 关掉的话，外部新建的文件只能用路径标识。
-    pub write_back_ids: bool,
-}
-
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            write_back_ids: true,
-        }
-    }
-}
+use crate::settings::AppSettings;
 
 /// 内部状态。
 pub struct AppStateInner {
@@ -42,7 +27,12 @@ pub struct AppStateInner {
     pub vault: Option<Vault>,
     /// 当前库的索引数据库。
     pub db: Option<Connection>,
-    /// 应用设置。
+    /// 系统应用数据目录（索引数据库和设置文件都放这儿）。
+    ///
+    /// 为什么是 Option：AppState 是在 Tauri 的 builder 链里创建的，
+    /// 那时候还拿不到 app handle，得等 setup 阶段才知道这个路径。
+    pub app_data_dir: Option<PathBuf>,
+    /// 应用设置（已经从磁盘读进来了）。
     pub settings: AppSettings,
 }
 
@@ -60,6 +50,13 @@ impl AppStateInner {
             .as_ref()
             .ok_or_else(|| AppError::VaultNotOpen("请先打开一个笔记库".into()))
     }
+
+    /// 取出应用数据目录。没初始化就报错。
+    pub fn app_data_dir(&self) -> AppResult<&Path> {
+        self.app_data_dir
+            .as_deref()
+            .ok_or_else(|| AppError::unknown("应用数据目录还没初始化"))
+    }
 }
 
 /// 全局状态句柄。
@@ -73,6 +70,7 @@ impl AppState {
             inner: Mutex::new(AppStateInner {
                 vault: None,
                 db: None,
+                app_data_dir: None,
                 settings: AppSettings::default(),
             }),
         }
@@ -85,6 +83,37 @@ impl AppState {
     /// 耗时操作应该先把需要的数据 clone 出来，释放锁后再做。
     pub fn lock(&self) -> MutexGuard<'_, AppStateInner> {
         self.inner.lock()
+    }
+
+    /// 设定应用数据目录，并把磁盘上的设置读进来。
+    ///
+    /// 【为什么在这里读设置】
+    ///   设置是**全局**的，不属于任何一个笔记库——
+    ///   所以打开库之前就该读进来，否则设置面板在没打开库的时候是空的。
+    pub fn set_app_data_dir(&self, dir: PathBuf) {
+        let settings = crate::settings::load(&dir);
+        let mut inner = self.lock();
+        inner.app_data_dir = Some(dir);
+        inner.settings = settings;
+    }
+
+    /// 改设置并落盘。
+    ///
+    /// 【顺序：先落盘，再改内存】
+    ///   万一写文件失败（比如磁盘满、目录没权限），
+    ///   内存里的值保持原样 —— 界面显示的设置和磁盘上的设置始终一致。
+    ///   这和 service 层"先改文件、成功了再改索引"是同一个原则。
+    pub fn update_settings(&self, new_settings: AppSettings) -> AppResult<()> {
+        let dir = {
+            let inner = self.lock();
+            inner.app_data_dir()?.to_path_buf()
+        };
+        // 先写磁盘（失败就直接返回，内存不动）
+        crate::settings::save(&dir, &new_settings)?;
+        // 写成功了再更新内存
+        let mut inner = self.lock();
+        inner.settings = new_settings;
+        Ok(())
     }
 }
 

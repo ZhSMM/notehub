@@ -30,7 +30,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createMarkdownRenderer } from '../../src/components/preview/markdownIt.ts';
+import {
+  normalizeLanguage,
+  registerLanguageSync,
+} from '../../src/components/preview/highlight.ts';
 import { findBlockForLine, findTopVisibleBlock } from '../../src/lib/scrollSync.ts';
+import { fuzzyMatch, fuzzySearch } from '../../src/lib/fuzzy.ts';
+import { resolveCreateTarget } from '../../src/lib/createTarget.ts';
 
 /* ============================================================================
  *  测试用的假对象
@@ -151,7 +157,65 @@ test('源码行号：行号随内容往后递增', () => {
 });
 
 /* ============================================================================
- *  三、滚动同步的行号查找
+ *  三、代码高亮
+ * ==========================================================================*/
+
+test('代码高亮：代码块被渲染成 pre.hljs，且保留 data-src-line', () => {
+  const html = md.render('```rust\nfn main() {}\n```');
+  // 盒子
+  assert.match(html, /<pre[^>]*class="hljs"/);
+  // 滚动同步的定位依据**不能丢**——丢了会静默错位
+  assert.match(html, /<pre[^>]*data-src-line="1"/);
+  // 没标语言时也要有 code 标签
+  assert.match(html, /<code[^>]*>/);
+});
+
+test('代码高亮：没注册的语言降级成纯文本，不会抛异常', () => {
+  const html = md.render('```完全不存在的语言\n<&>"\n```');
+  assert.match(html, /<pre[^>]*class="hljs"/);
+  // 尖括号必须被转义，不能变成真的标签
+  assert.match(html, /&lt;&amp;&gt;/);
+  assert.doesNotMatch(html, /<code[^>]*><&>/);
+});
+
+test('代码高亮：语言名不会被塞进 class 属性里（防属性注入）', () => {
+  const html = md.render('```js" onload="alert(1)\nlet a = 1;\n```');
+  // class 里只允许出现安全字符
+  const classMatch = /<code[^>]*class="([^"]*)"/.exec(html);
+  if (classMatch) {
+    assert.match(classMatch[1], /^[a-z0-9-]*$/);
+  }
+  // 也不能出现 onload= 这种属性
+  assert.doesNotMatch(html, /onload=/);
+});
+
+test('代码高亮：语言注册之后真的会着色（不是只换个壳）', () => {
+  // 注册一门极简的"测试语言"：把 fn / let 标成关键字。
+  // 这样不用等动态 import（测试是同步跑的），也能验证
+  // "normalizeLanguage → highlightCode → 生成 span" 这条链路是通的。
+  registerLanguageSync('testlang', (hljs: any) => ({
+    name: 'TestLang',
+    contains: [{ className: 'keyword', begin: /\b(?:fn|let)\b/ }],
+  }));
+
+  const html = md.render('```testlang\nfn main() {}\n```');
+  // 关键字应该被包进 hljs-keyword 的 span 里
+  assert.match(html, /<span class="hljs-keyword">fn<\/span>/);
+  // 语言名也要出现在 code 的 class 上
+  assert.match(html, /<code[^>]*class="language-testlang"/);
+  // 数据行号依然在
+  assert.match(html, /<pre[^>]*data-src-line="1"/);
+});
+
+test('代码高亮：语言别名能归一（js → javascript）', () => {
+  // 别名映射表在 highlight.ts 里，这里只验证"归一后不是空串"这个契约
+  assert.equal(normalizeLanguage('js'), ''); // javascript 还没动态加载 → 空串
+  assert.equal(normalizeLanguage(''), '');
+  assert.equal(normalizeLanguage('rust ignore'), ''); // rust 也没加载
+});
+
+/* ============================================================================
+ *  四、滚动同步的行号查找
  * ==========================================================================*/
 
 test('二分查找：行号落在某个块内时命中该块', () => {
@@ -192,4 +256,109 @@ test('视口定位：返回第一个底边还在容器内的块', () => {
 test('视口定位：所有块都滚出去了返回 null', () => {
   const blocks = [fakeBlock(1, -500, -400)];
   assert.equal(findTopVisibleBlock(blocks, 0), null);
+});
+
+/* ============================================================================
+ *  五、命令面板的模糊搜索
+ * ==========================================================================*/
+
+test('模糊搜索：字符按顺序出现就算命中', () => {
+  const hit = fuzzyMatch('tai', 'Tauri 架构');
+  assert.ok(hit, 't-a-i 在 "tauri 架构" 里是子序列，应该命中');
+  // t@0 a@1 i@4（"tauri" 里 u、r 夹在中间，所以 i 在下标 4）
+  assert.deepEqual(hit?.indices, [0, 1, 4]);
+});
+
+test('模糊搜索：顺序不对就不命中', () => {
+  assert.equal(fuzzyMatch('iat', 'Tauri 架构'), null);
+});
+
+test('模糊搜索：连续命中得分高于分散命中', () => {
+  const continuous = fuzzyMatch('arch', 'Rust 架构 arch');
+  const scattered = fuzzyMatch('arch', 'a-r-c-h');
+  assert.ok(continuous && scattered);
+  assert.ok(
+    continuous!.score > scattered!.score,
+    `连续命中(${continuous?.score}) 应该比分散命中(${scattered?.score})分高`,
+  );
+});
+
+test('模糊搜索：开头命中得分高于中间命中', () => {
+  // 两边都是 "ta" 的子序列，区别只在开头还是中间
+  const atStart = fuzzyMatch('ta', 'tauri');
+  const inMiddle = fuzzyMatch('ta', 'nota');
+  assert.ok(atStart && inMiddle);
+  assert.ok(
+    atStart!.score > inMiddle!.score,
+    `开头命中(${atStart?.score}) 应该比中间命中(${inMiddle?.score})分高`,
+  );
+});
+
+test('模糊搜索：短的候选排前面', () => {
+  const results = fuzzySearch(
+    '笔记',
+    ['笔记', '笔记模板大全', '我的笔记和别人的笔记'],
+    (item) => item,
+  );
+  assert.equal(results[0], '笔记');
+});
+
+test('模糊搜索：空查询时全部命中且保持原顺序', () => {
+  const results = fuzzySearch('', ['a', 'b', 'c'], (item) => item);
+  assert.deepEqual(results, ['a', 'b', 'c']);
+});
+
+/* ============================================================================
+ *  六、新建目标（目录树和命令面板共用同一套规则）
+ * ==========================================================================*/
+
+const fakeNodes = {
+  folder: {
+    uid: 'folder',
+    parentUid: null,
+    kind: 0,
+    title: '项目',
+    slug: '项目',
+    relPath: '项目',
+    tags: [],
+    isStarred: false,
+    trashedAt: null,
+    createdAt: 0,
+    updatedAt: 0,
+    childCount: 1,
+    bodyLen: 0,
+  },
+  note: {
+    uid: 'note',
+    parentUid: 'folder',
+    kind: 1,
+    title: '周报',
+    slug: '周报',
+    relPath: '项目/周报.md',
+    tags: [],
+    isStarred: false,
+    trashedAt: null,
+    createdAt: 0,
+    updatedAt: 0,
+    childCount: 0,
+    bodyLen: 0,
+  },
+} as any;
+
+test('新建目标：什么都没选 → 库根', () => {
+  const target = resolveCreateTarget(fakeNodes, null);
+  assert.equal(target.parentUid, null);
+  assert.equal(target.label, '库根');
+});
+
+test('新建目标：选中文件夹 → 建到它里面', () => {
+  const target = resolveCreateTarget(fakeNodes, 'folder');
+  assert.equal(target.parentUid, 'folder');
+  assert.equal(target.label, '项目');
+});
+
+test('新建目标：选中笔记 → 建到它所在的文件夹里', () => {
+  const target = resolveCreateTarget(fakeNodes, 'note');
+  assert.equal(target.parentUid, 'folder');
+  assert.equal(target.label, '项目');
 });

@@ -96,6 +96,8 @@ interface UiState {
   isStarredOpen: boolean;
   /** 导入 / 导出面板是否展开 */
   isBackupOpen: boolean;
+  /** 设置面板是否展开 */
+  isSettingsOpen: boolean;
   /** 编辑器 ↔ 预览的滚动同步是否开启（用户可以手动关掉） */
   scrollSyncEnabled: boolean;
 
@@ -121,6 +123,8 @@ interface UiState {
   setStarredOpen: (open: boolean) => void;
   /** 打开 / 关闭导入 / 导出面板 */
   setBackupOpen: (open: boolean) => void;
+  /** 打开 / 关闭设置面板 */
+  setSettingsOpen: (open: boolean) => void;
   /** 打开 / 关闭滚动同步 */
   setScrollSyncEnabled: (enabled: boolean) => void;
 }
@@ -143,6 +147,7 @@ export const useUiStore = create<UiState>()((set, get) => ({
   isTrashOpen: false,
   isStarredOpen: false,
   isBackupOpen: false,
+  isSettingsOpen: false,
   scrollSyncEnabled: true,
 
   setViewMode: (mode) => set({ viewMode: mode }),
@@ -180,6 +185,8 @@ export const useUiStore = create<UiState>()((set, get) => ({
   setStarredOpen: (open) => set({ isStarredOpen: open }),
 
   setBackupOpen: (open) => set({ isBackupOpen: open }),
+
+  setSettingsOpen: (open) => set({ isSettingsOpen: open }),
 
   setScrollSyncEnabled: (enabled) => set({ scrollSyncEnabled: enabled }),
 }));

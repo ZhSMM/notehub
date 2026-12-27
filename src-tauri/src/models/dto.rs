@@ -80,6 +80,20 @@ pub struct VaultInfo {
     pub indexed_at: i64,
 }
 
+/// 应用设置。
+///
+/// 和内部的 `settings::AppSettings` 字段一样，但用 camelCase 序列化给前端。
+/// 之所以多这一层：内部的设置结构可能带上"前端不需要也不该知道的字段"
+/// （比如文件路径），DTO 是给前端的**窄接口**。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsDto {
+    /// 是否把 UUID 回写进用户文件。
+    pub write_back_ids: bool,
+    /// 回收站保留天数（0 = 永不自动清理）。
+    pub trash_retention_days: u32,
+}
+
 /// 重建索引的结果报告。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -27,6 +27,7 @@ import {
   PencilLine,
   RefreshCw,
   Search,
+  Settings,
   Star,
   Trash2,
 } from 'lucide-react';
@@ -62,6 +63,7 @@ export function Toolbar({ onOpenVault }: ToolbarProps) {
   const setTrashOpen = useUiStore((state) => state.setTrashOpen);
   const setStarredOpen = useUiStore((state) => state.setStarredOpen);
   const setBackupOpen = useUiStore((state) => state.setBackupOpen);
+  const setSettingsOpen = useUiStore((state) => state.setSettingsOpen);
   const scrollSyncEnabled = useUiStore((state) => state.scrollSyncEnabled);
   const setScrollSyncEnabled = useUiStore((state) => state.setScrollSyncEnabled);
   const refreshExpanded = useTreeStore((state) => state.refreshExpanded);
@@ -201,8 +203,18 @@ export function Toolbar({ onOpenVault }: ToolbarProps) {
         <button
           type="button"
           className="toolbar__button"
-          disabled={isOpening}
+          title="应用设置：回收站保留期、笔记 ID 回写等"
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Settings size={14} aria-hidden="true" />
+          设置
+        </button>
+        <button
+          type="button"
+          className="toolbar__button"
+          title="打开其它库"
           onClick={() => void handleOpenOtherVault()}
+          disabled={isOpening}
         >
           <FolderOpen size={14} aria-hidden="true" />
           打开其它库
