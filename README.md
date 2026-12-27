@@ -15,14 +15,18 @@
 
 ### 直接安装使用
 
-打包好的 Windows 安装包（NSIS）：
+下载 [Releases 里的安装包](https://github.com/ZhSMM/notehub/releases/tag/v0.1.0)：
 
 ```
-src-tauri/target/release/bundle/nsis/NoteHub_0.1.0_x64-setup.exe
+NoteHub_0.1.0_x64-setup.exe     ← NSIS 安装包，2.57 MiB，Windows x64
 ```
 
 双击安装 → 桌面出现 "NoteHub" 图标 → 启动后点"打开笔记库"选一个目录即可。
 **笔记库就是你自己选的那个文件夹**，应用不会往里面塞任何数据库文件。
+
+> 仓库里不存二进制产物（每个 clone 都会多几百 MB），
+> 所以本地编译出来的安装包在 `src-tauri/target/release/bundle/nsis/` 下——
+> 那个目录被 `.gitignore` 忽略了，只有自己构建的人才会有。
 
 ### 自己构建
 
@@ -44,6 +48,8 @@ pnpm tauri build
 > 再用 NSIS 生成安装包。实测 Rust release 编译约 2 分半钟。
 > NSIS 工具链首次使用会从 GitHub 下载（约 20MB）到 `%LOCALAPPDATA%\tauri\NSIS`；
 > 如果网络不通，它会复用已缓存的版本。
+> 产物是 2.57 MiB 的 `NoteHub_0.1.0_x64-setup.exe`，
+> 想放上去给别人下载的话，可以用 `gh release create` 挂成 Release。
 
 ### 直接打开某个笔记库
 
