@@ -30,6 +30,7 @@ import { useEffect, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { AlertTriangle, FileDown, RefreshCw, Save } from 'lucide-react';
 import * as api from '../../api/client';
+import { joinFrontMatter } from '../preview/frontMatter';
 import { useEditorStore } from '../../store/editorStore';
 import { useUiStore } from '../../store/uiStore';
 
@@ -98,8 +99,14 @@ export function ConflictDialog() {
       //   conflict.myContent 是**检测到冲突那一刻**的编辑框内容（快照）。
       //   对话框开着的时候用户可能又敲了几个字，
       //   那时用快照就等于把用户后来打的字丢掉——用当前 store 里的内容才对。
-      const currentContent = useEditorStore.getState().content;
-      const written = await api.saveNoteAs(conflict.uid, currentContent, destPath);
+      //
+      // 【为什么还要把 front-matter 拼回去】
+      //   store 里的 content 只有正文，而"另存为"要写的是一个**完整的 Markdown 文件**。
+      //   新文件如果少了元数据，被 NoteHub 打开时会被当成另一篇笔记（id 重新分配），
+      //   书签和双链就都断了。所以把原来的 front-matter 原文带上。
+      const { content, frontMatter } = useEditorStore.getState();
+      const fullContent = joinFrontMatter(frontMatter, content);
+      const written = await api.saveNoteAs(conflict.uid, fullContent, destPath);
       setConflict(null);
       pushToast(`已另存到 ${written}`, 'success');
     } catch (error) {

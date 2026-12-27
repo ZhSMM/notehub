@@ -1,7 +1,7 @@
 {
   "name": "notehub",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "NoteHub —— 基于 Markdown 的本地笔记软件（前端部分）",
   "type": "module",
   "scripts": {

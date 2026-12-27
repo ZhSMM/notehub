@@ -1,0 +1,66 @@
+/**
+ * 编辑器上方的属性行（标题 + 标签）。
+ *
+ * 【为什么单独一个文件】
+ *   属性行和 CodeMirror 的初始化逻辑完全无关，
+ *   混在 editor.css 里会让那个已经很长的文件更难读。
+ *
+ * 【配色】
+ *   全部走 global.css 里的 CSS 变量，
+ *   这样深色模式下不用再写一套（见 global.css 底部的 prefers-color-scheme）。
+ */
+
+.meta-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+  flex: 0 0 auto;
+}
+
+.meta-bar__field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.meta-bar__field--title {
+  flex: 1 1 auto;
+}
+
+.meta-bar__field--tags {
+  flex: 0 1 260px;
+}
+
+.meta-bar__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 3px 6px;
+  outline: none;
+}
+
+.meta-bar__input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+/* 悬停时给个淡淡的底色，聚焦时给个明确的边框 */
+.meta-bar__input:hover {
+  background: var(--bg-hover);
+}
+
+.meta-bar__input:focus {
+  border-color: var(--accent);
+  background: var(--bg-primary);
+}

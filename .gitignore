@@ -21,6 +21,8 @@ dist/
 # 界面验收用的临时夹具（用 scripts/prepare-test-vault.ps1 重建）
 /gui-test-vault/
 /gui-test-vault.bak/
+# 编辑体验验收用的临时夹具（脚本自建，不进版本库）
+/acc-vault/
 # 验收脚本的产物（导出的 ZIP、解压出来的目录）
 /out/
 

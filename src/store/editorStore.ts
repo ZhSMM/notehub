@@ -30,6 +30,7 @@
 
 import { create } from 'zustand';
 import * as api from '../api/client';
+import { parseFrontMatter } from '../components/preview/frontMatter';
 import { useRecentStore } from './recentStore';
 import { useTreeStore } from './treeStore';
 import { useUiStore } from './uiStore';
@@ -49,9 +50,31 @@ interface EditorState {
   uid: string | null;
   /** 当前打开的笔记标题 */
   title: string;
-  /** 编辑器里的当前内容（含 front-matter 原文） */
+  /** 当前打开的笔记的标签 */
+  tags: string[];
+  /**
+   * 编辑器里的当前内容——**只有正文**（不含 front-matter）。
+   *
+   * 【为什么编辑器里看不到 front-matter】
+   *   front-matter 是给程序看的元数据（id / title / tags / 时间戳）。
+   *   把它暴露在编辑器里有两个坏处：
+   *   1. 用户可能手滑删掉 `---` 或某个字段，保存时整个元数据块会被**重建**，
+   *      用户自己写的字段（`custom_field:` 之类）就全没了；
+   *   2. 自动保存时后端会更新 `updated:` 时间戳，磁盘内容因此和编辑器里的不一样，
+   *      触发"外部改动"检测 → 静默重新载入 → **光标跳到页首**。
+   *   所以编辑器只放正文，元数据由后端管理，用户通过顶上的"属性行"改标题和标签。
+   */
   content: string;
-  /** 最近一次成功保存时的内容（用来算「有没有改动」） */
+  /**
+   * 打开这篇笔记时，磁盘上 front-matter 的**原文**（含首尾的 `---` 分隔符）。
+   *
+   * 【为什么留着原文】
+   *   "另存为"要把当前内容写成一个**新文件**，新文件应该带上同样的元数据。
+   *   原文照抄能保证用户自己写的字段和顺序一个不差。
+   *   没有 front-matter 的笔记这里是 null。
+   */
+  frontMatter: string | null;
+  /** 最近一次成功保存时的正文（用来算「有没有改动」） */
   savedContent: string;
   /** 保存状态 */
   status: SaveStatus;
@@ -85,6 +108,15 @@ interface EditorState {
   setContent: (content: string) => void;
   /** 立刻保存当前笔记 */
   save: () => Promise<void>;
+  /**
+   * 改标题 / 标签（属性行用）。
+   *
+   * 【为什么单独一个方法】
+   *   标题和标签存在 front-matter 里，而 front-matter 不在编辑器里。
+   *   所以改它们要走一次保存：把当前正文连同新的标题、标签一起发给后端，
+   *   由后端合并进文件。
+   */
+  updateMeta: (title: string, tags: string[]) => Promise<void>;
   /** 关闭当前笔记（清空编辑区） */
   closeNote: () => void;
   /**
@@ -119,7 +151,9 @@ interface EditorState {
 export const useEditorStore = create<EditorState>()((set, get) => ({
   uid: null,
   title: '',
+  tags: [],
   content: '',
+  frontMatter: null,
   savedContent: '',
   status: 'clean',
   errorMessage: null,
@@ -128,13 +162,28 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   openNote: async (uid) => {
     try {
+      // 【切换笔记前先把当前笔记存了】
+      //   自动保存有 800ms 防抖，用户在这段时间里点了另一篇笔记，
+      //   计时器会被清掉（effect 的依赖 uid 变了），
+      //   那点没保存的改动就**永远丢了**。
+      //   所以切走之前先落盘。
+      const current = get();
+      if (current.uid && current.uid !== uid && current.status === 'dirty') {
+        await current.save();
+      }
+
       const note = await api.readNote(uid);
+      // 把 front-matter 剥掉：编辑器里只放正文。
+      // 剥出来的 front-matter 原文留着（另存为要用）。
+      const { body, frontMatter } = parseFrontMatter(note.content);
       set({
         uid,
         title: note.title,
-        content: note.content,
-        // 刚读进来的内容当然等于"已保存内容"
-        savedContent: note.content,
+        tags: note.tags,
+        content: body,
+        frontMatter,
+        // 刚读进来的正文当然等于"已保存正文"
+        savedContent: body,
         status: 'clean',
         errorMessage: null,
         // 打开新笔记时清掉上一次的高亮词。
@@ -185,6 +234,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     set({ status: 'saving' });
 
     try {
+      // 只传正文：front-matter 由后端从磁盘上的原文件保留
       const node = await api.saveNote(uid, contentToSave);
       // 后端返回了最新的节点信息（标题/标签可能因为用户改了 front-matter 而变化）
       useTreeStore.getState().upsertNode(node);
@@ -202,11 +252,39 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     }
   },
 
+  updateMeta: async (title, tags) => {
+    const { uid, content } = get();
+    if (!uid) {
+      return;
+    }
+    const contentToSave = content;
+    try {
+      // 正文照旧一起存（用户可能还没保存正文），标题和标签用参数覆盖
+      const node = await api.saveNote(uid, contentToSave, title, tags);
+      useTreeStore.getState().upsertNode(node);
+      set((state) => ({
+        title: node.title,
+        tags: node.tags,
+        // 正文也一并落盘了，已保存内容要跟着更新
+        savedContent: contentToSave,
+        status: state.content === contentToSave ? 'clean' : 'dirty',
+        errorMessage: null,
+      }));
+      useUiStore.getState().pushToast('已更新标题和标签', 'success');
+    } catch (error) {
+      const message = describeError(error, '更新标题和标签失败');
+      set({ errorMessage: message });
+      useUiStore.getState().pushToast(message, 'error');
+    }
+  },
+
   closeNote: () => {
     set({
       uid: null,
       title: '',
+      tags: [],
       content: '',
+      frontMatter: null,
       savedContent: '',
       status: 'clean',
       errorMessage: null,

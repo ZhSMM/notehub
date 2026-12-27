@@ -31,7 +31,6 @@ import { useScrollSyncStore } from '../../store/syncStore';
 import { useTreeStore } from '../../store/treeStore';
 import { useUiStore } from '../../store/uiStore';
 import { useWikilinkStore } from '../../store/wikilinkStore';
-import { stripFrontMatter } from './frontMatter';
 import { createMarkdownRenderer } from './markdownIt';
 
 /**
@@ -71,9 +70,13 @@ export function PreviewPane() {
 
   // content 变化时才重新渲染
   const html = useMemo(() => {
-    // 先剥掉 front-matter，只渲染正文
-    const body = stripFrontMatter(content);
-    return renderer.render(body);
+    // editorStore 里的 content **已经是正文**了（打开笔记时就把 front-matter 剥掉了），
+    // 所以这里直接渲染，不用再剥一次。
+    //
+    // 【为什么不能再剥一次】
+    //   万一用户的正文第一行正好是 `---`（Markdown 分隔线很常见），
+    //   再剥一次就会把正文当成 front-matter 吃掉。剥一次就够了。
+    return renderer.render(content);
   }, [content, wikilinkVersion]);
 
   /** 双链目标不存在时：创建它并打开 */

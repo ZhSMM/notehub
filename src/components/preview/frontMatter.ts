@@ -15,11 +15,17 @@
  *
  *   # 正文从这里开始
  *   ```
- *   预览区要显示的是给人看的内容，而 `id:`、`tags:` 这些是给程序看的元数据。
- *   如果不剥离，正文里会多出一段 YAML，页面顶部还会出现一条横线，很难看。
+ *   `id:`、`tags:` 这些是给程序看的元数据，不该出现在用户面前。
  *
- *   但**编辑器必须显示原文**（含 front-matter）——那是用户的真实数据，
- *   用户可能想手动改标签，前端不该偷偷藏起来。
+ * 【现在的分工（0.3.1 起）】
+ *   - **编辑器**：只显示正文，front-matter 看不见也碰不到；
+ *   - **预览**：只渲染正文；
+ *   - **属性行**：标题和标签通过界面上的输入框改（不���手写 YAML）；
+ *   - **后端**：负责 front-matter 的解析与合并，用户的自定义字段原样保留。
+ *
+ *   所以前端只需要"剥离"这一件事，剩下的交给后端。
+ *   （早先编辑器是显示 front-matter 的——用户能直接改，但也很容易手滑删掉
+ *   `---`，保存时整个元数据块被重建，用户自己写的字段全丢。）
  *
  * 初学者先看这里
  * ----------------------------------------------------------------------------
@@ -85,4 +91,26 @@ export function parseFrontMatter(text: string): FrontMatterResult {
  */
 export function stripFrontMatter(text: string): string {
   return parseFrontMatter(text).body;
+}
+
+/**
+ * 把 front-matter 原文和正文拼回一个**完整的文件内容**。
+ *
+ * 【什么时候用】
+ *   "另存为"：用户要把当前这篇笔记存成一个新文件。
+ *   新文件应该带上同样的元数据（id / title / tags），
+ *   否则那个新文件被 NoteHub 打开时会变成"另一篇笔记"（id 会被重新分配）。
+ *
+ * 【为什么用原文而不是重新序列化】
+ *   原文照抄能保证用户自己写的字段、字段顺序、注释一个都不变。
+ *
+ * @param frontMatter front-matter 原文（含首尾 `---`）；没有则为 null
+ * @param body 正文
+ * @returns 完整文件内容
+ */
+export function joinFrontMatter(frontMatter: string | null, body: string): string {
+  if (!frontMatter) {
+    return body;
+  }
+  return `${frontMatter}\n\n${body}`;
 }

@@ -14,6 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use notehub_lib::db::pool;
+use notehub_lib::db::repo::node_repo;
 use notehub_lib::fs::vault::Vault;
 use notehub_lib::models::dto::ExportFormat;
 use notehub_lib::services::{backup_service, note_service, wikilink_service};
@@ -96,8 +97,9 @@ fn 双链能按文件名解析() {
     // 文件名是 "Rust 入门.md"，但 front-matter 里的标题被改成了别的
     let note = note_service::create_note(&vault, &db, None, "Rust 入门").unwrap();
     let content = note_service::read_note(&vault, &db, &note.uid).unwrap();
-    let renamed = content.content.replace("title: Rust 入门", "title: 随便改的标题");
-    note_service::save_note(&vault, &db, &note.uid, &renamed).unwrap();
+    // 【新语义】正文和元数据分开传：正文从原文件里剥出来，标题用参数覆盖
+    let (_, body) = notehub_lib::fs::parser::split_front_matter(&content.content);
+    note_service::save_note(&vault, &db, &note.uid, body, Some("随便改的标题"), None).unwrap();
 
     // 用**文件名**也能解析到（用户可能只记得文件名）
     let target = wikilink_service::resolve(&db, "Rust 入门").unwrap();
@@ -485,8 +487,10 @@ fn 导出再导入能完整还原笔记() {
     let (_vd, _ad, vault, db) = setup();
     let note = note_service::create_note(&vault, &db, None, "往返测试").unwrap();
     let content = note_service::read_note(&vault, &db, &note.uid).unwrap();
-    let edited = content.content.replace("---", "---").to_string() + "\n\n## 新增的一节\n\n往返内容。\n";
-    note_service::save_note(&vault, &db, &note.uid, &edited).unwrap();
+    // 【新语义】只改正文；front-matter 由后端从原文件保留
+    let (_, body) = notehub_lib::fs::parser::split_front_matter(&content.content);
+    let edited = format!("{}\n\n## 新增的一节\n\n往返内容。\n", body.trim_end());
+    note_service::save_note(&vault, &db, &note.uid, &edited, None, None).unwrap();
 
     // 导出成 md
     let out = TempDir::new().unwrap();
@@ -907,4 +911,143 @@ fn 库根的隐藏目录会被监听器忽略() {
 
     // 子文件夹自己的 .notehub（侧车）→ 也不忽略
     assert!(!is_app_meta_path(root, Path::new("D:/我的笔记/工作/.notehub/meta.json")));
+}
+
+// ============================================================================
+// 编辑器只显示正文：front-matter 由后端保管
+// ============================================================================
+
+/// 保存正文时，front-matter 里的**用户自定义字段**必须原样保留。
+///
+/// 【为什么这条很重要】
+///   front-matter 不在编辑器里显示了，用户改不到它。
+///   所以"用户的字段会不会丢"这件事，全靠后端在保存时把磁盘上的
+///   front-matter 原样带回来。
+#[test]
+fn 保存正文会保留front_matter里的自定义字段() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "带自定义字段").unwrap();
+    let path = vault.root().join(&note.rel_path);
+
+    // 手工往 front-matter 里塞一个用户自己写的字段
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("---\n", "---\ncustom_field: 我的字段\n")).unwrap();
+
+    // 只改正文（不传标题/标签 = 沿用原来的）
+    note_service::save_note(&vault, &db, &note.uid, "# 新正文\n", None, None).unwrap();
+
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("custom_field: 我的字段"),
+        "用户自定义字段不能丢：\n{after}"
+    );
+    assert!(after.contains("# 新正文"), "正文要写进去");
+    assert!(after.contains("id:"), "应用托管的 id 不能丢");
+}
+
+/// 标题和标签可以通过参数单独改。
+#[test]
+fn 标题和标签可以通过参数修改() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "旧标题").unwrap();
+
+    let saved = note_service::save_note(
+        &vault,
+        &db,
+        &note.uid,
+        "正文",
+        Some("新标题"),
+        Some(&["甲".to_string(), "乙".to_string()]),
+    )
+    .unwrap();
+
+    assert_eq!(saved.title, "新标题");
+    // 标签在索引里是**集合**，读出来的顺序不保证和写入时一致，所以排序后比
+    let mut got = saved.tags.clone();
+    got.sort();
+    assert_eq!(got, vec!["乙".to_string(), "甲".to_string()]);
+
+    let text = std::fs::read_to_string(vault.root().join(&note.rel_path)).unwrap();
+    assert!(text.contains("title: 新标题"), "标题要写进 front-matter");
+    assert!(text.contains("甲") && text.contains("乙"), "标签要写进 front-matter");
+}
+
+/// 正文的**第一行正好是 `---`** 时，不能被误当成 front-matter。
+///
+/// 【这个坑很隐蔽】
+///   Markdown 里 `---` 是很常见的分隔线。
+///   如果保存时把正文和 front-matter 拼起来再让后端重新解析，
+///   正文的第一段就会被当成 front-matter 吃掉——**内容凭空消失**。
+#[test]
+fn 正文以分隔线开头不会被误当成元数据() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "分隔线开头").unwrap();
+
+    let body = "---\n这段看起来像元数据\n---\n\n真正的正文";
+    note_service::save_note(&vault, &db, &note.uid, body, None, None).unwrap();
+
+    let text = std::fs::read_to_string(vault.root().join(&note.rel_path)).unwrap();
+    assert!(
+        text.contains("这段看起来像元数据"),
+        "正文不能被吃掉：\n{text}"
+    );
+
+    // 读回来还要完整（front-matter 只有一个，就是应用托管的那块）
+    let read = note_service::read_note(&vault, &db, &note.uid).unwrap();
+    let (_, read_body) = notehub_lib::fs::parser::split_front_matter(&read.content);
+    assert!(
+        read_body.contains("这段看起来像元数据"),
+        "读回来正文也要完整：\n{read_body}"
+    );
+    assert!(read_body.contains("真正的正文"));
+}
+
+/// front-matter 的 YAML 写坏时，**原文照抄**，绝不重建。
+///
+/// 【为什么不重建】
+///   重建 = 用户自己写的字段（哪怕写坏了）全没了，而且 id 也会被换掉
+///   （id 一换，双链和书签就失效）。
+///   照抄 = 一个字都不动，只把正文换掉。用户自己修一下 YAML 就能恢复。
+#[test]
+fn 坏掉的front_matter原文保留不被重建() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "坏YAML").unwrap();
+    let path = vault.root().join(&note.rel_path);
+
+    // 写一个 YAML 语法错误的 front-matter
+    std::fs::write(&path, "---\nid: abc\n  坏缩进: [\n---\n旧正文\n").unwrap();
+
+    note_service::save_note(&vault, &db, &note.uid, "新正文\n", None, None).unwrap();
+
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("坏缩进"),
+        "坏 YAML 必须原文保留，不能被重建：\n{after}"
+    );
+    assert!(after.contains("新正文"), "正文要换成新的");
+
+    // 关键：索引里的 uid 不能变（变了双链和书签就失效）
+    let node = node_repo::get_by_uid(&db, &note.uid).unwrap();
+    assert!(node.is_some(), "节点的 uid 必须保持不变");
+}
+
+/// 原本没有 front-matter 的笔记，保存后应用会补上一个（INV-1：id 必须落盘）。
+#[test]
+fn 没有front_matter的笔记保存后会被补上() {
+    let (_vd, _ad, vault, db) = setup();
+    // 直接写一个裸的 md 文件（没有 front-matter）
+    std::fs::write(vault.root().join("裸文件.md"), "只有正文\n").unwrap();
+    let report = notehub_lib::fs::scanner::scan(&vault, &db, &Default::default()).unwrap();
+    assert_eq!(report.added, 1);
+
+    let uid = node_repo::get_by_rel_path(&db, "裸文件.md")
+        .unwrap()
+        .expect("应该扫到这个文件")
+        .uid;
+
+    note_service::save_note(&vault, &db, &uid, "新的正文\n", None, None).unwrap();
+
+    let text = std::fs::read_to_string(vault.root().join("裸文件.md")).unwrap();
+    assert!(text.contains("id:"), "保存后应该补上 front-matter 和 id：\n{text}");
+    assert!(text.contains("新的正文"));
 }

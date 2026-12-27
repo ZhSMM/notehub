@@ -31,8 +31,9 @@
 | F9 | 代码高亮（Markdown 代码块按语言着色） | P1 | ✅ 已完成 |
 | F10 | 命令面板（Ctrl+K 统一入口 + 模糊搜索） | P1 | ✅ 已完成 |
 | F11 | 回收站保留期自动清理 + 应用设置面板 | P1 | ✅ 已完成 |
+| F12 | 编辑体验：**编辑器只显示正文**（元数据隐藏、属性行编辑标题标签）、编辑时光标不跳页首 | P1 | ✅ 已完成 |
 
-**实现状态一栏的读法**：✅ 表示代码已落地**并且有自动化测试覆盖**（后端 76 个测试全绿），
+**实现状态一栏的读法**：✅ 表示代码已落地**并且有自动化测试覆盖**（后端 95 个测试全绿、前端 37 个测试全绿），
 不是"代码写了个大概"。尚未实现的部分一律写进 §15，不在这里含糊。
 
 ### 1.3 非目标（本版本明确不做）
@@ -174,6 +175,38 @@ SQLite FTS5 默认分词器 `unicode61` 把连续的 CJK 字符视为**一个 to
 **决策**：默认排序规则可配置（名称 / 创建时间 / 更新时间 / 手动）；"手动排序"只存 SQLite（标记为瞬态），提供设置项可将其持久化到侧车文件。
 
 **理由**：笔记的同级手动排序是低频需求，为它引入"每次拖拽都要写盘"的复杂度不划算；但文件夹在库根的顺序通常是有意义的（如 `01-工作` `02-生活`），所以文件夹的排序持久化到侧车。
+
+### D9 · 元数据对用户隐藏：编辑器只编辑正文（v0.4.0 新增）
+
+**决策**：front-matter **不在编辑器里显示**。编辑器只加载**正文**；标题和标签改由界面上的「属性行」输入框编辑；front-matter 由**后端**保管——保存时后端从磁盘上的原文件取回 front-matter，合并后再写回。
+
+**理由**（三个，都是实测踩出来的）：
+
+1. **用户会误删它**。`---` 分隔符和 YAML 缩进都是"看得见就改得动"的东西，
+   手滑删掉 `---` 之后，保存时整个元数据块被**重建**，
+   用户自己写的 `custom_field:` 之类的字段**全部消失且无任何提示**。
+2. **自动保存会让磁盘和编辑器对不上**。每次保存都要更新 front-matter 里的 `updated:`，
+   于是"磁盘内容"永远比"编辑器内容"多一个字段 → 外部改动检测误判 → 静默重新载入 →
+   **光标跳到页首**。
+3. **正面收益**：编辑器里没有元数据，滚动同步的两边行号也就天然对齐了
+   （此前编辑器是全文、预览是正文，整篇错位了 front-matter 那么多行）。
+
+**被否掉的替代方案**：
+
+| 方案 | 为什么否掉 |
+| --- | --- |
+| 继续在编辑器里显示 front-matter，靠判断逻辑兜底 | 判断逻辑挡不住"用户手滑"——被误删的字段是**已经不在文件里**了，后端无从恢复 |
+| 做成一个可折叠的"元数据"区域 | 还是看得见，还是会被误删；只是把问题往后推 |
+| 只读展示 + 单独弹窗编辑 | 弹窗比属性行重；标题标签是高频操作，不该每次都开窗 |
+
+**代价与补位**：
+
+- 代价：不能再手改 YAML（比如加一个应用不认识的字段）。
+  补位：用户可以**直接用别的编辑器改文件**——应用监听到外部改动会重新读；
+  自定义字段在保存时**原样保留**（§4.2 规则 1）。
+- 代价：正文里如果本来就有 `---` 分隔线，容易被误认为 front-matter。
+  补位：`parseFrontMatter` 只认**文件开头**的那一段，正文里的 `---` 一律当普通内容
+  （有前端与后端两边的测试守着）。
 
 ---
 
@@ -363,6 +396,38 @@ custom_field: 任意值                         # 用户自定义字段，应用
 2. **无 front-matter 的文件也能正常打开**，此时在首次保存时补写 `id`。
 3. `title` 缺失时，取正文首个 `# 一级标题`；再退化为文件名。
 4. `tags` 支持两种写法：`tags: [a, b]` 与多行 `tags:\n  - a\n  - b`，读取时统一归一化。
+5. **front-matter 不在编辑器里显示**（v0.4.0 起）。用户改标题和标签走编辑器上方的「属性行」，
+   前端只把**正文**交给后端，后端负责合并 front-matter 并写盘。详见 §6.2 与 §9.3。
+
+#### 为什么 front-matter 要对用户隐藏
+
+front-matter 是**给程序看的**元数据（`id` / `title` / `tags` / 时间戳 / 用户自定义字段）。
+把它暴露在编辑器里有两个具体的坏处：
+
+1. **用户会手滑删掉它**。`---` 分隔符、字段缩进、YAML 语法都是"看得见就改得动"的东西，
+   用户一个不小心删掉 `---`，保存时整个元数据块会被**重建**——
+   用户自己写的 `custom_field:` 之类的字段**全部消失**，而且**没有任何提示**。
+2. **自动保存会让磁盘内容和编辑器内容对不上**。每次自动保存，后端都要更新 front-matter 里的
+   `updated:` 时间戳，于是"磁盘上的内容"永远比"编辑器里的内容"多一个字段。
+   外部改动检测一比对就会误判为"有外部修改"，进而静默重新载入——
+   而静默重新载入会把光标甩回文档开头（§5.4、§9.3）。
+
+代价是"以前能靠手改 front-matter 改标题和标签"这件事没了，
+所以新增了「属性行」组件来承接（§9.3）。
+
+**隐藏之后谁负责什么**：
+
+| 角色 | 负责什么 |
+| --- | --- |
+| 用户 | 只写正文；标题和标签通过「属性行」输入框改 |
+| 前端 | 只把**正文**（外加可选的 title / tags）发给后端；保存时另存 `frontMatter` 原文用于「另存为」 |
+| 后端 | 从磁盘上的原文件读 front-matter → 合并应用管理的字段（`id` / `updated`）→ 序列化 → 原子写回 |
+
+**坏 YAML 的处理**：如果原文件的 front-matter **本身就不是合法 YAML**
+（比如用户手写时少了个引号），后端**不重建**它，而是把原文照抄进新文件（`fs::parser::serialize_raw`）。
+理由很直接：宁可留着一段坏 YAML 让用户自己修，也不要悄悄把他没看懂的东西换掉。
+这种文件在索引里拿不到 `title` / `tags`（扫描器会退化成用文件名），但**节点 id 不会漂移**——
+扫描器此时沿用库里已有的 uid。
 
 ### 4.3 Vault 目录约定
 
@@ -487,6 +552,24 @@ match db.find_by_rel_path(rel_path) {
   | != 已保存内容 | == 已保存内容 | 外部改了，但**用户没有未保存的改动** | **静默重新载入**（覆盖不了任何人的劳动成果，不必打扰用户） |
   | != 已保存内容 | != 已保存内容 | **两边都改过了** | **弹冲突对话框**，不静默覆盖用户的未保存编辑（否则会丢数据） |
 
+> **比的是"正文"，不是整篇文件**（v0.4.0 改过）。
+> 这里的"磁盘内容"指的是 `parseFrontMatter(note.content).body`，
+> "已保存内容"指的是 `editorStore.savedContent`——两者都只是正文。
+>
+> 为什么必须这样：自动保存会更新 front-matter 里的 `updated:`，
+> 如果拿**整篇文件**去比，应用每保存一次都会把自己判成"外部改动" →
+> 静默重新载入 → 编辑器整篇被替换、光标被甩回开头。
+> 这就是"编辑时光标会跳转到页首"的根因（§9.3）。
+>
+> 副作用（已知并接受）：**只改了 front-matter、外部没改正文**的情况不会提示。
+> 但标题和标签仍然会通过 `tree-changed` 刷新到树上，不影响信息传达。
+
+**静默重新载入时保留光标位置**
+重新载入会整篇替换文档，替换后要把光标**夹回新文档的长度范围内**（`Math.min(anchor, limit)`），
+而不是像"打开新笔记"那样归零——静默重载发生在用户正看着屏幕的时候，
+把光标扔回开头等于让用户刚找到的位置白找。
+（切换笔记则仍然归零：打开新笔记从头开始，符合直觉。）
+
 **冲突对话框的三个选项**（实现见 `src/components/common/ConflictDialog.tsx`）：
 
 | 选项 | 做什么 | 代价 | 定位 |
@@ -549,17 +632,28 @@ AppState {
 
 ### 6.2 保存笔记（自动保存 + Ctrl+S）
 
-前端：编辑内容 → 停止输入 800ms（或 Ctrl+S / 失焦）→ `save_note(uid, content)`。
+前端：编辑内容 → 停止输入 800ms（或 Ctrl+S / 失焦）→ `save_note(uid, body, title?, tags?)`。
 
-后端：
-1. 读原文件的 front-matter，**保留所有未知字段**；
-2. 解析新内容里的 front-matter（用户在编辑器里可能自己改了 title/tags）；
-3. 合并：应用管理的字段（id/updated）由应用覆盖，用户字段原样保留；
-4. 序列化 → 原子写文件；
-5. 更新索引：`title`、`tags`、`content_hash`、`body_len`、`updated_at`、FTS；
-6. 返回新的 `NodeDto`，前端更新树上的标题与标签显示。
+**`body` 是正文，不含 front-matter**（v0.4.0 起）。
+
+后端 `services/note_service.rs::save_note`：
+1. **读磁盘上原文件的 front-matter**（不是从传进来的内容里解析——传进来的只有正文）；
+2. 应用管理的字段（`id` / `updated`）由应用覆盖，**其余字段原样保留、顺序不变**；
+3. 若原文件的 front-matter 是**非法 YAML** → 走 `serialize_raw` **原文照抄**，不重建；
+4. 若原文件**根本没有** front-matter → 新建一个（只带 `id` / `title` / `tags` / 时间戳）；
+5. `title` / `tags` 参数不为 `None` 时覆盖 front-matter 里的对应字段（属性行改标题标签走这条）；
+6. 序列化 → **原子写**文件（先写临时文件再 rename，避免写到一半断电留下半个文件）；
+7. 更新索引：`title`、`tags`、`content_hash`、`body_len`、`updated_at`、FTS；
+8. 返回新的 `NodeDto`，前端更新树上的标题与标签显示。
+
+> **为什么第 1 步要读原文件**
+>   以前是把「整篇内容」交给后端、后端自己拆 front-matter 再合并。
+>   现在前端只传正文，后端就只可能从磁盘上把 front-matter 找回来——
+>   这样"用户误删 `---`"和"自动保存更新 `updated:`"这两类问题**在结构上就不可能发生**，
+>   而不是靠一层层的判断去补救。
 
 **冲突处理**：若磁盘文件的 `content_hash` 与数据库记录不一致（说明有外部修改），返回 `AppError::Conflict`，前端弹出"重新载入 / 覆盖 / 另存为"三选一。
+注意这里的哈希比的是**正文**，不是整篇文件——否则应用自己更新 `updated:` 都会把自己判成冲突（§5.4）。
 
 ### 6.3 重命名 / 移动（拖拽）
 
@@ -829,7 +923,7 @@ notehub/
 | `create_note` | `parent_uid: Option<String>, title: String` | `NodeDto` | 新建笔记 |
 | `create_folder` | `parent_uid: Option<String>, title: String` | `NodeDto` | 新建文件夹 |
 | `read_note` | `uid: String` | `NoteContentDto` | 读正文 + front-matter |
-| `save_note` | `uid: String, content: String` | `NodeDto` | 保存（原子写 + 索引） |
+| `save_note` | `uid: String, body: String, title: Option<String>, tags: Option<Vec<String>>` | `NodeDto` | 保存（原子写 + 索引）；`body` **只是正文**，`title` / `tags` 不传 = 不改这两项 |
 | `rename_node` | `uid: String, title: String` | `NodeDto` | 重命名（文件重命名 + 标题更新） |
 | `move_node` | `uid: String, new_parent_uid: Option<String>, index: Option<i64>` | `NodeDto` | 移动/排序；`new_parent_uid = None` 表示**移到库根** |
 | `delete_to_trash` | `uid: String` | `()` | 移入回收站 |
@@ -869,6 +963,27 @@ notehub/
    这样"只改回收站保留期"不会把"是否回写 ID"意外清成默认值。
    后端**先写磁盘、写成功了再改内存**，
    写失败时内存里的值保持原样，界面显示的设置和磁盘上的设置始终一致。
+
+**`save_note` 的参数语义（v0.4.0 改过，最容易踩的一个）**
+
+| 参数 | 类型 | 含义 |
+| --- | --- | --- |
+| `uid` | `String` | 目标笔记 |
+| `body` | `String` | **正文**，不含 front-matter |
+| `title` | `Option<String>` | `None` = 不动 front-matter 里的 `title`；`Some(x)` = 覆盖 |
+| `tags` | `Option<Vec<String>>` | `None` = 不动 front-matter 里的 `tags`；`Some(v)` = **整体替换**（不是追加） |
+
+1. `body` 里**不要**塞 front-matter。正文第一行如果是 `---`，会被当成普通正文看待，
+   所以后端不会去解析它——这也是为什么解析正文的 `parseFrontMatter` 必须在**前端读入时**做一次，
+   而不是每次保存时做。
+2. `tags` 是**整体替换**语义，不是"追加一个标签"。
+   想追加，前端得先读出旧标签再拼上新的。
+3. 前端必须**显式传 `null`**（`saveNote(uid, body, title ?? null, tags ?? null)`），
+   传 `undefined` 会被 Tauri 的参数绑定当成"这个参数没传"，行为一样但容易和别人混淆。
+4. 后端**只改正文**、front-matter 从磁盘上的原文件取回再合并。
+   所以"用户改了 front-matter 里的某个字段"这件事，v0.4.0 之后要通过
+   `title` / `tags` 这两个参数或者直接改文件来实现——
+   前端不再有"把 front-matter 一起提交"的通道。
 
 ### 8.2 DTO 示例
 
@@ -977,10 +1092,40 @@ interface TreeState {
 - `@codemirror/search`（内置搜索 + 高亮装饰，用于"跳转命中处"）
 - `@codemirror/state` + `@codemirror/view`（自定义滚动同步）
 
-**渲染管线**（前端）：
+#### 编辑器里只有正文（v0.4.0 起）
+
 ```
-content 字符串
-  ├─→ 剥离 front-matter
+┌─────────────────────────────────────────────┐
+│ 属性行:  [📄 标题          ] [🏷 标签, 标签 ] │  ← NoteMetaBar
+├─────────────────────────────────────────────┤
+│ # 正文第一行                                 │
+│                                             │
+│ 正文第二行（CodeMirror 6）                   │
+└─────────────────────────────────────────────┘
+```
+
+- **编辑器里看不到 front-matter**。`editorStore.content` 存的**只有正文**，
+  打开笔记时用 `parseFrontMatter(note.content)` 剥一次，
+  剥出来的 front-matter **原文**另存到 `editorStore.frontMatter`（给「另存为」用）。
+- **属性行**（`src/components/editor/NoteMetaBar.tsx`）承接标题和标签的编辑：
+  标题一个输入框，标签一个逗号分隔的输入框，失焦或回车提交。
+  提交 = 调一次 `save_note(uid, body, title, tags)`。
+- 前端的 `savedContent` 也**只存正文**。
+  这是"光标不跳页首"的关键：外部改动检测比的是正文，
+  自动保存只改 front-matter 的 `updated:` → **正文没变** → 不会误判成外部改动 → 不会静默重载。
+
+**为什么属性行的草稿只在 `uid` 变化时重置**
+`useEffect(() => {...}, [uid])`——如果把 `title` / `tags` 也放进依赖，
+保存后 store 会用后端返回的值回写，把用户正在输入的草稿冲掉（用户刚打的字就没了）。
+
+**一个曾经踩过的坑**
+属性行提交时传的是 **草稿解析出来的 `newTags`**，不是 store 里的旧 `tags`。
+传旧值的话，"只改标签不改标题"会被静默丢弃（判定条件发现标签变了 → 进了提交分支 → 却把旧标签发了回去）。
+
+#### 渲染管线（前端）
+
+```
+content（正文）
   └─→ markdown-it().render(body)
         ├─ markdown-it-anchor        标题锚点（滚动定位）
         ├─ markdown-it-task-lists   任务列表
@@ -988,15 +1133,39 @@ content 字符串
         └─ 自定义 source_line 插件   顶层块加 data-src-line="起始行"
 ```
 
-**滚动同步算法**（已实现，双向）：
+> 注意：**预览侧不再二次剥 front-matter**。`content` 进来就已经是正文了，
+> 再剥一次会把"正文第一行是 `---`"的笔记吃掉开头（后端有对应的集成测试守着这条）。
+
+#### 滚动同步算法（已实现，双向）
 
 核心思路是让两边用**源码行号**当"公共语言"。markdown-it 的 `token.map` 记录了每个块对应的源码行区间，
 `sourceLinePlugin` 把它写进 HTML 的 `data-src-line` 属性。
 
-- **编辑器 → 预览**：读 CodeMirror 视口顶部的源码行号 → 在预览的 `[data-src-line]` 块里
+> **前提**：两边的行号必须指向**同一份文本**。
+> v0.4.0 之前，编辑器显示的是全文（含 front-matter），预览渲染的却是正文，
+> 于是编辑器第 1 行是 `---`、预览的 `data-src-line=1` 却是 `# 标题`——
+> 整篇都错位了 front-matter 那么多行，滚动同步本来就对不准。
+> 现在编辑器也只显示正文，两边行号天然对齐（实测行号差为 0）。
+
+- **编辑器 → 预览**：读编辑器**当前可见的第一行**的行号 → 在预览的 `[data-src-line]` 块里
   **二分查找**"起始行 ≤ 该行"的最后一个块（块按文档顺序排列、行号递增，满足二分前提）→ `scrollTo` 对齐到顶部。
 - **预览 → 编辑器**：线性扫描找到**第一个底边还在视口内**的块 → 读它的 `data-src-line` →
   `EditorView.scrollIntoView`（**只滚动、不动光标**，免得打断打字）。
+
+**取"编辑器当前可见的第一行"——一个容易踩的坑**
+
+这里**不能**用 `view.viewportLineBlocks[0]`。它描述的是"**已经渲染出来**的行块"，
+不是"**看得到**的行块"。文档比较短时 CodeMirror 会把整篇都渲染出来，
+于是 `viewportLineBlocks[0]` **永远是第 1 行**——哪怕用户早就滚到了中间。
+
+后果是双向都废掉：
+- 编辑器 → 预览：永远拿第 1 行去对齐，预览被一次次拽回顶部；
+- 预览 → 编辑器：判断"编辑器已经停在这一行了"恒成立，于是什么都不做。
+
+正确做法是 `view.lineBlockAtHeight(view.scrollDOM.scrollTop)`：
+`scrollTop` 正好是"文档顶端到视口顶端"的高度，
+`lineBlockAtHeight` 按**文档坐标**的高度找行块，拿到的就是视口顶部那一行。
+（实测：滚到一半时它给出的行号与"DOM 里第一个还在可视区里的 `.cm-line`"完全一致。）
 
 **防回弹**（这是双向同步最容易翻车的地方）：两边互相触发会形成
 "编辑器滚 → 预览滚 → 编辑器又滚"的无限循环。对策有三层：
@@ -1125,12 +1294,12 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
 
 | 层级 | 工具 | 覆盖内容 | 现状 |
 | --- | --- | --- | --- |
-| Rust 单元测试 | `cargo test` | front-matter 解析/序列化往返、未知字段保留、文件名清洗、**FTS MATCH 串转义**、**CJK 分词展开**、路径安全（防 `../` 穿越）、**设置文件的读写与容错**、**`.gitignore` 块的幂等与不覆盖** | ✅ 43 个 |
+| Rust 单元测试 | `cargo test` | front-matter 解析/序列化往返、未知字段保留、**坏 YAML 原文照抄**、文件名清洗、**FTS MATCH 串转义**、**CJK 分词展开**、路径安全（防 `../` 穿越）、**设置文件的读写与容错**、**`.gitignore` 块的幂等与不覆盖** | ✅ 44 个 |
 | Rust 集成测试 | `cargo test` + `tempfile` | 虚拟 Vault：扫描建索引 → CRUD → 搜索 → 回收站还原 → 重建索引后数据一致 | ✅ 7 个（主线） |
-| Rust 集成测试（外围能力） | 同上 | 双链 / 导入导出 / 书签 / 最近打开 / **设置与回收站保留期** / **索引库位置与 `.gitignore` 自动维护**，见 `tests/advanced_features.rs` | ✅ 39 个 |
-| 前端单元测试 | `node --test` + Node 类型剥离 | markdown-it 双链插件渲染、`data-src-line` 源码行号、滚动同步的二分查找与视口定位、**代码高亮**、**模糊搜索**、**新建目标规则**，见 `tests/frontend/` | ✅ 31 个 |
+| Rust 集成测试（外围能力） | 同上 | 双链 / 导入导出 / 书签 / 最近打开 / **设置与回收站保留期** / **索引库位置与 `.gitignore` 自动维护** / **只改正文时 front-matter 的保留与重建规则**，见 `tests/advanced_features.rs` | ✅ 44 个 |
+| 前端单元测试 | `node --test` + Node 类型剥离 | markdown-it 双链插件渲染、`data-src-line` 源码行号、滚动同步的二分查找与视口定位、**代码高亮**、**模糊搜索**、**新建目标规则**、**front-matter 的剥离与拼接**，见 `tests/frontend/` | ✅ 37 个 |
 | React 组件测试 | jsdom + Testing Library | 面板交互、双链点击、Toast 行为 | ❌ 未搭建（先不装 jsdom 这一个依赖） |
-| **端到端（真实界面）** | **WebView2 的 CDP 调试端口** | 连进应用自己的 WebView：读真实 DOM、点真实按钮、截真实画面。双链 / 书签 / 导入导出 / 滚动同步 / 状态栏计数 / 命令行启动 / 外部修改冲突 / 大文档性能 / **代码高亮 / 命令面板 / 设置面板** | ✅ 见 [附录 E](#附录-e--界面验收cdp)，23 份脚本 + 4 份场景编排 |
+| **端到端（真实界面）** | **WebView2 的 CDP 调试端口** | 连进应用自己的 WebView：读真实 DOM、点真实按钮、截真实画面。双链 / 书签 / 导入导出 / 滚动同步 / 状态栏计数 / 命令行启动 / 外部修改冲突 / 大文档性能 / **代码高亮 / 命令面板 / 设置面板** / **编辑器只显示正文 / 属性行改标题标签 / 光标不跳页首** | ✅ 见 [附录 E](#附录-e--界面验收cdp)，32 份脚本 + 4 份场景编排 |
 | **端到端（原生对话框）** | **Win32 消息** | Windows 原生「另存为 / 打开」框：叫出对话框 → 写路径 → 点确认 → 验产物落盘 | ✅ 见附录 E.4，`run-native-dialog-scenario.ps1` |
 | 端到端（WebdriverIO） | `tauri-driver` + WebdriverIO | 自动化跑 §14 的 26 步清单 | ❌ 尚未搭建（上面那条已经能覆盖大部分交互，暂不引新依赖） |
 | **一致性验收** | 手测脚本 | 见 §14 自测清单 | ✅ 清单已就绪（26 步，已在真机上验过） |
@@ -1168,6 +1337,12 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
     用户原有的规则也没被覆盖）；**旧版本留在 `%APPDATA%` 的索引被自动搬过来**；
     外部新建一个 `.md` → 日志里出现**一次**「检测到外部改动，已同步 1 个节点」，
     进程 CPU 占用正常（不是监听器死循环）。
+16. ✅ 编辑体验（v0.4.0）：编辑器里**看不到 front-matter**（正文第一行就是 `# 标题`）；
+    属性行显示标题与标签，改完**树上的标题与标签跟着更新**，
+    磁盘文件的 front-matter 里 `custom_field` / `nested` / `aliases` **一个没少**、顺序不变；
+    **在正文中间打字 → 等自动保存（800ms 防抖 + 写盘）→ 光标仍在原位**（不是回到页首），
+    文档也没有被静默重新载入；
+    预览与编辑器的行号**对齐**（编辑器第 1 行 = 预览 `data-src-line=1`，行号差 0）。
 
 ---
 
@@ -1181,6 +1356,7 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
 | **M3 树增强** | 拖拽移动/排序、防环校验、UUID 回写、书签、最近打开、双链解析 | 重命名文件夹后，已收藏的笔记、书签、双链全部仍然有效 |
 | **M4 回收站与导入导出** | 回收站、还原、清空、ZIP 导出/导入、id 冲突处理 | 删除→还原，文件回到原路径；导出 ZIP 再导入，笔记都在 |
 | **M5 打磨与发布** | 主题、设置面板、快捷键、打包（msi/nsis）、性能优化 | 1 万节点库冷启动 < 1.5s；Windows 打包产物可安装运行 |
+| **M6 编辑体验** | 元数据隐藏 + 属性行 + 光标不跳页首 + 滚动同步修正 | 编辑器里没有 front-matter；自定义字段保存后原样保留；自动保存后光标不动 |
 
 ---
 
@@ -1249,6 +1425,16 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
     但**没有**排除 `meta.json`；树里不出现任何系统文件；
     在库里手工新建一个 `.md` → 日志里出现**一次**「检测到外部改动，已同步 1 个节点」
     （不是循环刷屏，进程 CPU 占用正常）。
+28. ✅ 打开一篇笔记 → **编辑器里看不到 front-matter**（正文第一行就是正文）；
+    标题和标签在编辑器上方的「属性行」里。
+29. ✅ 在属性行改标题 → 失焦 → 树上标题变了；用记事本打开 .md → front-matter 的 `title` 也变了。
+30. ✅ 在属性行只改标签（不动标题）→ 失焦 → 树上标签变了，.md 里的 `tags` 也变了。
+31. ✅ 用记事本给 .md 的 front-matter 加一个 `custom_field: 任意值` → 回到应用里随便改点正文并保存
+    → 用记事本再看 → `custom_field` **还在**，字段顺序没乱。
+32. ✅ 在正文**中间**点一下、打几个字 → 停手等 2 秒（自动保存） → **光标还在原来那行**，
+    没有跳到页首；正文也没有被"重新载入"冲掉。
+33. ✅ 编辑器滚到中间 → 预览跟着滚到对应位置（两边行号对齐）；
+    把预览滚到中间 → 编辑器也跟着滚。
 
 ### 14.1 GUI 验收为什么能做到自动化
 
@@ -1287,6 +1473,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | Q10 | 外部修改冲突的默认选项 | **不设默认项**：三选一弹窗（重新载入 / 保留我的（危险色）/ 另存为（主推）），按 Esc 什么都不做 | 想改成"默认高亮重新载入"或"允许静默重载"要改 `ConflictDialog.tsx` 与 `useExternalChangeWatch.ts` |
 | Q11 | 应用设置存在哪 | `%APPDATA%/com.notehub.desktop/settings.json`（独立 JSON，不进索引库） | 放进 SQLite 的 `app_settings` 表也行，但"重建索引"会误伤用户偏好 |
 | Q12 | **索引库与日志放在哪** | **用户自己的笔记库里**：`<库根>/.notehub/index.db` + `<库根>/.notehub/notehub.log`；打开库时自动在库根维护 `.gitignore` 排除它们 | 改回系统应用数据目录（`%APPDATA%\com.notehub.desktop\`）也行，但用户根本找不到、出问题没法直接看；此时 `fs::gitignore` 与 `fs::watcher::is_app_meta_path` 的过滤就可以撤掉了 |
+| Q13 | **front-matter 要不要给用户看** | **不给看**（v0.4.0 起）：编辑器只编辑正文，元数据由后端保管；标题和标签走界面上的「属性行」 | 想让用户直接手改 YAML，就要接受"误删 `---` → 元数据被重建 → 自定义字段全丢"这个风险；折中方案是加一个"显示元数据"开关，但那样又会把"自动保存改 `updated:` → 误判外部改动"的问题带回来（除非外部改动检测改成比正文，那开关倒是可以加） |
 
 ---
 
@@ -1354,12 +1541,17 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | 加一个新的后端接口 | `src-tauri/src/commands/xxx.rs` + `services/xxx.rs` + `src/api/client.ts` + `src/api/types.ts`，最后在 `commands/mod.rs` 注册 | §8 |
 | 换一个数据库字段 | `db/schema.rs`（改 SQL）+ `db/repo/node_repo.rs`（改读写）+ `models/dto.rs`（改出参） | §4.1 |
 | 支持新的 front-matter 字段 | `fs/parser.rs`（解析/写入）+ `fs/scanner.rs`（索引同步）+ `models/dto.rs` + 前端编辑器面板 | §4.2 |
+| **改「编辑器显示什么」（正文 / 全文）** | `src/store/editorStore.ts` 的 `openNote`（`parseFrontMatter` 剥离）+ `src/components/editor/EditorPane.tsx` + `src/components/preview/PreviewPane.tsx`（**不能**二次剥离） | §4.2、§9.3 |
+| **改属性行（标题 / 标签输入框）** | `src/components/editor/NoteMetaBar.tsx`（UI + 草稿逻辑）+ `src/styles/meta.css`（样式）+ `editorStore.updateMeta` | §9.3 |
+| **改保存时 front-matter 怎么合并** | `src-tauri/src/services/note_service.rs` 的 `save_note` + `src-tauri/src/fs/parser.rs` 的 `serialize_raw`（坏 YAML 原文照抄） | §4.2、§6.2 |
+| **改 front-matter 的剥离 / 拼接** | `src/components/preview/frontMatter.ts` 的 `parseFrontMatter` / `joinFrontMatter`（纯函数，改完直接跑 `pnpm test:frontend`） | §4.2、§6.2 |
 | 改笔记的文件命名规则 | `fs/vault.rs`（路径拼接）+ `services/note_service.rs`（改名逻辑） | §4.3、§6.3 |
 | 改排序规则 | `db/repo/node_repo.rs`（ORDER BY）+ `services/tree_service.rs` | D8 |
 | 改搜索算法 / 加字段搜索 | `services/search_service.rs`（查询）+ `text.rs`（分词展开 + MATCH 串构造） | §6.7、D5 |
 | 加一个新的搜索语法 | `text.rs` 的 `build_match_query` | §6.7 |
 | 换编辑器（CodeMirror → Monaco） | `src/components/editor/*` + `src/hooks/useScrollSync.ts` + `src/lib/scrollSync.ts` | §9.3 |
 | 改滚动同步的对齐算法 | `src/lib/scrollSync.ts`（纯算法，零依赖，改完直接跑 `pnpm test:frontend`） | §9.3 |
+| **改滚动同步取「可见首行」的方式** | `src/hooks/useScrollSync.ts` 的 `firstVisibleLine`（**别用 `viewportLineBlocks[0]`**，那是"已渲染"的第一行） | §9.3 |
 | 加新的 markdown 插件 | `src/components/preview/markdownIt.ts`（插件目前内联在这个文件里） | §9.3 |
 | 改代码块长什么样 | `src/components/preview/markdownIt.ts` 的 `installFenceRenderer` + `src/styles/code.css` | §9.5 |
 | 加一种高亮语言 / 换高亮引擎 | `src/components/preview/highlight.ts`（语言注册 + 动态 import） | §9.5、§15 Q6 |
@@ -1377,6 +1569,8 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | 改冲突对话框的选项 / 文案 | `src/components/common/ConflictDialog.tsx` + `src/hooks/useExternalChangeWatch.ts`（判定逻辑） | §5.4 |
 | 改"外部改动怎么算冲突"（静默重载的门槛） | `src/hooks/useExternalChangeWatch.ts` 的三分支判定 | §5.4 |
 | 改"替换编辑器内容"的方式 | `src/store/editorStore.ts` 的 `requestExternalContent` + `src/components/editor/EditorPane.tsx` 的执行 effect | §5.4 |
+| **改「静默重载后光标停在哪」** | `src/components/editor/EditorPane.tsx` 的 `pendingExternalContent` effect（`Math.min(anchor, limit)` 夹住位置） | §5.4、§9.3 |
+| **改「切换笔记前要不要先落盘」** | `src/store/editorStore.ts` 的 `openNote`（`await current.save()`，防抖期内切换会丢改动） | §6.2 |
 | **改索引库 / 日志放哪** | `src-tauri/src/fs/vault.rs` 的 `index_db_path` / `log_file_path` + `src-tauri/src/db/pool.rs` 的 `open` | D1、§4.3、§15 Q12 |
 | **改"哪些文件进 Git、哪些不进"** | `src-tauri/src/fs/gitignore.rs` 的 `IGNORED_ENTRIES` + `build_block` | D1、§4.3 |
 | **改监听器忽略哪些路径** | `src-tauri/src/fs/watcher.rs` 的 `is_app_meta_path` | D1、§5.5 |
@@ -1420,6 +1614,17 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
     自动生成 `.gitignore` 时怎么区分？为什么要用标记行框起来？
 29. 升级时旧版本留在 `%APPDATA%` 的索引还在，新版本为什么不用它？
     搬过来的时候为什么连 `-wal` / `-shm` 也要一起搬？
+30. **"编辑时光标跳到页首"的根因是什么？** 完整的因果链是哪几环？
+    为什么"把 front-matter 藏起来"能**从结构上**杜绝它，
+    而不是靠事后打补丁？
+31. front-matter 藏起来之后，标题和标签怎么改？为什么要有「属性行」这个东西，
+    而不是让用户去改一个 JSON 设置文件？
+32. 如果用户把 front-matter 写坏了（少了个引号），应用应该**重建**它还是**保留原文**？
+    各自会丢什么？（提示：想想用户自己写的 `custom_field:`）
+33. 外部改动检测为什么改成比**正文**而不是整篇文件？改掉之后**失去了**什么能力？
+34. 滚动同步里"编辑器视口顶部的行号"怎么取？为什么不能用 `view.viewportLineBlocks[0]`？
+    用错了会导致两个方向分别出现什么症状？
+35. 为什么属性行的草稿只在 `uid` 变化时重置？如果把 `title` / `tags` 也放进依赖会怎样？
 
 <details>
 <summary>参考答案（点击展开）</summary>
@@ -1527,6 +1732,39 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
     连 `-wal` / `-shm` 一起搬，是因为 SQLite 用 WAL 模式：
     最近写入的数据可能还留在预写日志文件里，真正的数据页才在 `.db` 里，
     只搬 `.db` 会丢掉最后几次写入。
+30. **因果链**（每一环都必要）：
+    ① 自动保存 → ② 后端更新 front-matter 的 `updated:` → ③ 磁盘内容 ≠ 前端记的"已保存内容"
+    → ④ 外部改动检测误判为"有外部修改" → ⑤ 静默重新载入 → ⑥ 编辑器整篇替换，
+    光标被置回 `anchor: 0` → **光标跳到页首**。
+    旧代码里 ③ 比较的是**整篇文件**，所以应用每保存一次都会把自己判成外部改动。
+    把 front-matter 藏起来之后，③ 比较的是**正文**，自动保存只动 front-matter → 正文没变
+    → ④ 不成立 → ⑤⑥ 根本不会发生。
+    **为什么说这是"结构上杜绝"**：不是加一个"别误判"的判断，而是让"磁盘和编辑器不一致"这件事
+    **根本不可能由自动保存引起**——自动保存能改的东西（front-matter）和要比的东西（正文）不相交。
+31. 标题和标签是**用户语义**，必须落盘、必须方便改。
+    让用户改 JSON 设置文件等于把 YAML 的复杂度原样转嫁给用户；
+    让用户直接编辑 YAML 又有"误删 `---`"的风险（见第 32 题）。
+    「属性行」是第三条路：**界面上的普通输入框**，
+    写完由后端合并进 front-matter，用户永远看不到 YAML。
+32. **保留原文**（`serialize_raw`）。
+    重建的话，用户自己写的 `custom_field:`、`nested:` 这些字段**全部消失**，
+    而且用户根本不知道发生了什么（文件看起来"正常"，只是字段没了）。
+    保留原文的代价是：这个文件的元数据暂时"读不出来"（`title` / `tags` 退化成文件名 / 无），
+    但**正文一个字都没丢**，用户自己改两下就能修好。数据能修，字段被静默删掉就修不回来了。
+33. **比正文**是为了消掉"自动保存改 `updated:`"这个假阳性。
+    **失去的能力**："外部只改了 front-matter、没改正文"这种情况**不会弹提示**。
+    但这个场景本来也没什么可提示的——外部程序改了标题和标签，
+    `tree-changed` 事件会把新的标题和标签刷新到树上，信息不会丢。
+34. `view.viewportLineBlocks` 是"**已渲染**的行块"。文档短的时候 CodeMirror 会把整篇都渲染，
+    所以 `viewportLineBlocks[0]` 永远是第 1 行。
+    用错了的**症状**：
+    - 编辑器 → 预览：永远拿第 1 行去对齐 → 预览被一次次拽回顶部，看着像"预览不跟随"；
+    - 预览 → 编辑器："编辑器已经停在这一行了吗"这个判断恒成立 → **什么都不做**。
+    正确取法：`view.lineBlockAtHeight(view.scrollDOM.scrollTop)`
+    （`scrollTop` 就是"文档顶端到视口顶端"的高度，`lineBlockAtHeight` 按文档坐标找行块）。
+35. 如果把 `title` / `tags` 也放进依赖：保存成功后 store 会用后端返回的值回写
+    → `useEffect` 触发 → 草稿被重置成旧值 → **用户刚打的字没了**。
+    只依赖 `uid` 就只在"换笔记"时重置，同一篇笔记内的草稿始终由用户自己掌控。
 
 </details>
 
@@ -1596,6 +1834,14 @@ node scripts/cdp.mjs eval-file test.mjs   # 执行一段 JS
 | `check-19c-pick-retention.mjs` | 点「90 天」→ 高亮切过去 + 提示条「设置已保存」 |
 | `check-19d-restore-and-purge.mjs` | 恢复 30 天 + 点「立即清理过期条目」→ 走通前端→后端→磁盘整条链路 |
 | `check-20-index-in-vault.mjs` | 索引搬进笔记库后：树里没有系统文件、状态栏计数正常、外部新建的笔记已同步 |
+| `check-21b-open.mjs` | 打开笔记后：**编辑器里没有 front-matter**、属性行显示标题/标签、预览与编辑器首行对齐 |
+| `check-21d-cursor.mjs` | **编辑时光标不跳页首**：在正文中间打字 → 等自动保存 → 光标仍在原位、文档没被静默重载 |
+| `check-21e2-metabar.mjs` | 属性行改标题 / 改标签 → 树上的标题与标签跟着更新 |
+| `check-21f2-scrollsync.mjs` | 双向滚动同步：编辑器带动预览、预览带动编辑器 |
+| `check-21g-syncdiag.mjs` | 滚动同步诊断：事件有没有发生、视口行号算得对不对 |
+| `check-21k-probe.mjs` | 取"当前真正可见的第一行"的几种 API 对照（DOM 真值 vs `lineBlockAtHeight` vs `posAtCoords`） |
+| `check-21l-align-and-bad.mjs` | 两边行号对齐（行号差 0）+ 坏 YAML 的 front-matter 保存后**原文照抄** |
+| `check-21m-shot.mjs` | 截"编辑器只显示正文 + 属性行"的界面图 |
 | `run-conflict-scenario.ps1` | **冲突场景的端到端编排**（造场景 → 断言 → 截图），`-Action reload\|keepmine` |
 | `run-native-dialog-scenario.ps1` | **原生文件对话框的端到端编排**（叫出对话框 → 填路径 → 确认 → 验产物），`-Mode export\|import` |
 | `run-new-features-scenario.ps1` | **三个新功能的端到端编排**（代码高亮 → 命令面板 → 设置面板），`pwsh scripts/run-new-features-scenario.ps1` |
@@ -1678,8 +1924,25 @@ CDP 点不到。这条缺口是这样补上的：
     CDP 端口是 WebView2 实例共享的，残留的旧标签页会把
     `cdp.mjs targets` 指向一个早就白屏的旧页面。
     验收前先 `Stop-Process` 掉所有 `msedgewebview2` 再启动应用。
+19. **CDP 的 `Runtime.evaluate` 是在页面全局作用域里跑的**：
+    顶层 `const` 会变成**全局词法绑定并一直活着**，
+    下一次 eval 再声明同名常量就报 `Identifier 'x' has already been declared`。
+    所以每份验收脚本都要把代码**包进 IIFE**（`(() => { ... })()`），
+    让 `const` 只活这一次。
+20. **用 `scrollTop = x` + 手工派发 scroll 事件测滚动同步会失真**：
+    合成事件的 `isTrusted` 是 false，CodeMirror 的视口更新不会按预期触发，
+    量到的 `viewport` 是过期值，结论会变成"滚动同步坏了"的假象。
+    要测就用**真实滚轮**：`Input.dispatchMouseEvent` 的 `mouseWheel`
+    （`scripts/cdp.mjs wheel <x> <y> <deltaY>`）。
+21. **`view.viewportLineBlocks` 是"已渲染"不是"可见"**：
+    短文档会被整篇渲染出来，于是它永远是第 1 行。
+    取"当前可见的第一行"要用 `view.lineBlockAtHeight(view.scrollDOM.scrollTop)`（§9.3）。
+    排查时拿 DOM 真值对照："`.cm-scroller` 里第一个底边还在可视区内的 `.cm-line`"。
+22. **属性行的输入框要先 `focus()` 再 `blur()`**：
+    React 的 `onBlur` 只在元素**曾经获得过焦点**时才会触发，
+    对一个从没被聚焦过的元素调 `blur()` 是个空操作，提交根本不会发生。
 
 ---
 
-**文档结束。** 本文档与 `README.md` 描述的是**已实现**的 NoteHub 0.2.0；
+**文档结束。** 本文档与 `README.md` 描述的是**已实现**的 NoteHub 0.4.0；
 未实现的部分集中写在 §15 待决问题与 §11 测试策略的"现状"一栏。

@@ -238,28 +238,23 @@ pub fn serialize(meta: &Mapping, body: &str) -> AppResult<String> {
     Ok(format!("---\n{yaml}---\n{body}"))
 }
 
-/// 把用户编辑后的内容与应用托管字段合并，产出最终要写盘的文本。
+/// 用**原始 YAML 文本**（不重新解析）+ 正文拼出完整文件。
 ///
-/// 合并策略：
-/// - 以**用户传入的** front-matter 为基础（用户可能改了标题、标签）；
-/// - 应用托管字段（id / title / tags / created / updated）由应用覆盖；
-/// - 用户传入内容里没有 front-matter 时，用托管字段新建一个；
-/// - 用户传入内容里的未知字段，因为是"以它为基础"，天然被保留。
-pub fn merge_and_serialize(
-    incoming: &ParsedNote,
-    managed: &ManagedMeta,
-    updated_at: i64,
-) -> AppResult<String> {
-    // 前端传来的内容 YAML 解析失败 → 整篇原文当正文，原始坏块保留在正文里，不丢数据
-    let mut map = incoming.meta.clone().unwrap_or_default();
-
-    set_str(&mut map, "id", &managed.uid);
-    set_str(&mut map, "title", &managed.title);
-    set_tags(&mut map, &managed.tags);
-    set_str(&mut map, "created", &format_timestamp(managed.created_at));
-    set_str(&mut map, "updated", &format_timestamp(updated_at));
-
-    serialize(&map, &incoming.body)
+/// 【什么时候用】
+///   front-matter 的 YAML **写坏了**的时候（比如用户手滑打了个 `[`）。
+///   这时候 `serde_norway` 解析不出来，如果强行用默认的 Mapping 覆盖，
+///   用户原来那段（虽然写坏了但可能还能手工修好的）内容就**没了**。
+///   所以这里走"原文照抄"的路子：YAML 一字不改，只换正文。
+///
+///   代价是：这个文件的元数据不会被应用接管（比如 `id` 不会被回写）。
+///   但比起丢数据，这个代价小得多——用户把 YAML 修好之后再保存一次就恢复了。
+pub fn serialize_raw(raw_fm: &str, body: &str) -> String {
+    let body = if body.starts_with('\n') {
+        body.to_string()
+    } else {
+        format!("\n{body}")
+    };
+    format!("---\n{raw_fm}---\n{body}")
 }
 
 /// 把 Unix 毫秒时间戳格式化成 ISO8601 字符串。
@@ -365,23 +360,20 @@ mod tests {
     }
 
     #[test]
-    fn 未知字段与顺序被保留() {
-        let incoming = parse("---\ntitle: 用户标题\ncustom: 我的字段\nid: old\n---\n正文");
-        let managed = ManagedMeta {
-            uid: "new-uid".into(),
-            title: "应用标题".into(),
-            tags: vec!["a".into()],
-            created_at: 1_700_000_000_000,
-        };
-        let out = merge_and_serialize(&incoming, &managed, 1_700_000_001_000).unwrap();
-        assert!(out.contains("custom: 我的字段"), "用户字段不能丢");
-        assert!(out.contains("id: new-uid"), "id 由应用接管");
-        assert!(out.contains("正文"));
+    fn 坏yaml原文照抄不被重建() {
+        // 模拟"用户手滑把 YAML 写坏了"：解析不出来，但原文必须一字不改地留着
+        let raw = "id: abc\n  坏缩进: [\n";
+        let out = serialize_raw(raw, "正文");
+        assert!(out.starts_with("---\nid: abc\n  坏缩进: [\n---\n"), "坏 YAML 必须原样保留：{out}");
+        assert!(out.contains("正文"), "正文要被换掉");
+    }
 
-        // 顺序：title 仍在第一位，custom 紧随其后
-        let title_pos = out.find("title:").unwrap();
-        let custom_pos = out.find("custom:").unwrap();
-        assert!(title_pos < custom_pos, "已有字段的位置不能被改变");
+    #[test]
+    fn 序列化会保证正文前有空行() {
+        let mut map = serde_norway::Mapping::new();
+        set_str(&mut map, "id", "u1");
+        let out = serialize(&map, "正文").unwrap();
+        assert!(out.ends_with("---\n\n正文"), "分隔符和正文之间要有换行：{out}");
     }
 
     #[test]

@@ -50,13 +50,10 @@ fn 笔记完整生命周期() {
     assert_eq!(content.title, "周报");
 
     // 4. 保存正文
-    let new_text = content
-        .content
-        .replace("title: 周报", "title: 周报")
-        .trim_end()
-        .to_string()
-        + "\n\n# 第一周\n\n- 完成 A\n- 完成 B\n";
-    let saved = note_service::save_note(&vault, &db, &note.uid, &new_text).unwrap();
+    //    【新语义】save_note 收的是**正文**（不含 front-matter），
+    //    front-matter 由后端从磁盘上的原文件里保留（用户的自定义字段不会丢）。
+    let new_body = "# 第一周\n\n- 完成 A\n- 完成 B\n";
+    let saved = note_service::save_note(&vault, &db, &note.uid, new_body, None, None).unwrap();
     assert!(saved.body_len > 0, "正文长度应该被统计");
 
     // 5. 磁盘上的文件确实变了

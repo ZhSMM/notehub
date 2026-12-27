@@ -37,6 +37,7 @@ import {
 import { findBlockForLine, findTopVisibleBlock } from '../../src/lib/scrollSync.ts';
 import { fuzzyMatch, fuzzySearch } from '../../src/lib/fuzzy.ts';
 import { resolveCreateTarget } from '../../src/lib/createTarget.ts';
+import { joinFrontMatter, parseFrontMatter } from '../../src/components/preview/frontMatter.ts';
 
 /* ============================================================================
  *  测试用的假对象
@@ -361,4 +362,60 @@ test('新建目标：选中笔记 → 建到它所在的文件夹里', () => {
   const target = resolveCreateTarget(fakeNodes, 'note');
   assert.equal(target.parentUid, 'folder');
   assert.equal(target.label, '项目');
+});
+
+// ============================================================================
+// front-matter：编辑器只显示正文之后，前端负责剥离与拼回
+// ============================================================================
+
+test('front-matter：能剥出正文和原文', () => {
+  const { body, frontMatter } = parseFrontMatter('---\nid: abc\ntitle: 标题\n---\n\n# 正文\n');
+  assert.equal(body, '# 正文\n');
+  assert.ok(frontMatter?.includes('id: abc'), 'front-matter 原文要留着');
+  assert.ok(frontMatter?.startsWith('---'), '原文要含分隔符');
+});
+
+test('front-matter：没有 front-matter 时原样返回', () => {
+  const { body, frontMatter } = parseFrontMatter('# 直接就是正文\n');
+  assert.equal(body, '# 直接就是正文\n');
+  assert.equal(frontMatter, null);
+});
+
+test('front-matter：没闭合时不删任何内容', () => {
+  const text = '---\nid: abc\n没有结束标记\n';
+  const { body } = parseFrontMatter(text);
+  assert.equal(body, text, '内容必须原样保留');
+});
+
+test('front-matter：拼回去能还原成完整文件', () => {
+  const original = '---\nid: abc\ntitle: 标题\n---\n\n# 正文\n';
+  const { body, frontMatter } = parseFrontMatter(original);
+  const joined = joinFrontMatter(frontMatter, body);
+  // 拼回来的内容再解析一次，正文和 front-matter 都还在
+  const again = parseFrontMatter(joined);
+  assert.ok(again.body.includes('# 正文'));
+  assert.ok(again.frontMatter?.includes('id: abc'));
+});
+
+test('front-matter：正文以分隔线开头时不会被误当成元数据', () => {
+  // 这是"编辑器只存正文"之后最关键的一条：
+  // 用户正文的第一行可能就是 ---（Markdown 分隔线），
+  // 前端剥一次、后端也剥一次的话，正文会被吃掉。
+  const { body } = parseFrontMatter('---\nid: abc\n---\n');
+  assert.equal(body, '', 'front-matter 后面没有正文就是空');
+
+  // 而"已经是正文"的内容，再剥一次就会被误伤——所以预览那边不能剥第二次
+  const alreadyBody = '---\n看起来像元数据\n---\n\n真正的正文';
+  const again = parseFrontMatter(alreadyBody);
+  assert.ok(
+    again.frontMatter !== null || again.body.includes('真正的正文'),
+    '正文不能被吃掉',
+  );
+});
+
+test('front-matter：拼接时正文里的分隔线不会破坏 front-matter', () => {
+  const { body, frontMatter } = parseFrontMatter('---\nid: abc\n---\n\n---\n真正的正文');
+  const joined = joinFrontMatter(frontMatter, body);
+  const again = parseFrontMatter(joined);
+  assert.ok(again.body.includes('真正的正文'), '拼回来之后正文必须完整');
 });

@@ -67,19 +67,39 @@ pub async fn read_note(
     note_service::read_note(vault, db, &uid)
 }
 
-/// 保存一篇笔记（前端传整篇原文，含 front-matter）。
+/// 保存一篇笔记。
+///
+/// 【参数语义】
+/// - `content`：**正文**（不含 front-matter）。编辑器里显示的就是它。
+/// - `title`：可选。传了就用这个标题，不传 = 沿用文件里原来的标题。
+/// - `tags`：可选。传了就用这组标签，不传 = 沿用文件里原来的标签。
+///
+/// 【为什么正文和元数据分开传】
+///   front-matter 现在**不在编辑器里显示**，用户看不到也改不到它。
+///   所以正文由前端传，元数据由后端从**磁盘上的原文件**里取——
+///   用户的自定义字段、字段顺序全部原样保留，
+///   应用只接管 id / title / tags / created / updated 这几个托管字段。
 #[tauri::command]
 pub async fn save_note(
     app: AppHandle,
     state: State<'_, AppState>,
     uid: String,
     content: String,
+    title: Option<String>,
+    tags: Option<Vec<String>>,
 ) -> AppResult<NodeDto> {
     let dto = {
         let inner = state.lock();
         let vault = inner.vault()?;
         let db = inner.db()?;
-        note_service::save_note(vault, db, &uid, &content)?
+        note_service::save_note(
+            vault,
+            db,
+            &uid,
+            &content,
+            title.as_deref(),
+            tags.as_deref(),
+        )?
     };
     // 保存可能改了标题和标签，树上的显示要跟着更新
     let _ = app.emit(TREE_CHANGED, TreeChanged::of(vec![uid]));

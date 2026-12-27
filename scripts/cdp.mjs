@@ -276,6 +276,28 @@ if (cmd === 'targets') {
     await cdp.pressKey(key, modifiers);
   });
   console.log(`已按下 ${spec}`);
+} else if (cmd === 'wheel') {
+  // 模拟真实滚轮：wheel <x> <y> <deltaY>
+  //
+  // 【为什么单独加这个命令】
+  //   直接改 `element.scrollTop` 再手工派发 scroll 事件，事件是**合成**的（isTrusted=false），
+  //   CodeMirror 6 的视口更新依赖真实滚轮触发的测量（measure），
+  //   用合成事件常常量到过期的视口信息，验收结论会失真。
+  //   走 Input.dispatchMouseEvent 的 mouseWheel 才是浏览器真实输入管线。
+  const x = Number(rest[0] || 0);
+  const y = Number(rest[1] || 0);
+  const deltaY = Number(rest[2] || -300);
+  await withPage(async (cdp) => {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x,
+      y,
+      deltaX: 0,
+      deltaY,
+      pointerType: 'mouse',
+    });
+  });
+  console.log(`已滚轮 (${x}, ${y}) deltaY=${deltaY}`);
 } else if (cmd === 'shell') {
   // 交互模式：保持同一条连接，省掉反复握手
   const target = await findPageTarget();

@@ -203,13 +203,28 @@ pub fn read_note(vault: &Vault, db: &Connection, uid: &str) -> AppResult<NoteCon
 
 /// 保存一篇笔记。
 ///
-/// 前端传进来的是**整篇原文**（含 front-matter）。
-/// 后端要做的：把用户改过的 front-matter 和应用托管字段合并，写回磁盘，再更新索引。
+/// 【前端传进来的是什么】
+///   `body` 是**正文**（不含 front-matter）。
+///   标题和标签通过 `title_override` / `tags_override` 单独传（可以不传 = 不改）。
+///
+/// 【为什么不让前端传整篇原文】
+///   因为 front-matter 现在**不在编辑器里显示**（用户看不到也改不到），
+///   让前端再拼一遍会带来两个麻烦：
+///   1. 正文的开头如果正好是 `---`（Markdown 分隔线很常见），
+///      拼出来的文件会被后端解析成"front-matter 从这里开始"，
+///      **正文被吃掉当成了元数据**；
+///   2. 前端得自己做 YAML 序列化，规则很难和后端保持一致。
+///
+///   所以职责划清楚：**后端负责 front-matter，前端只管正文**。
+///   front-matter 从**磁盘上的原文件**里取——用户的自定义字段、字段顺序、
+///   手写注释，全都是原样保留的。
 pub fn save_note(
     vault: &Vault,
     db: &Connection,
     uid: &str,
-    incoming_text: &str,
+    body: &str,
+    title_override: Option<&str>,
+    tags_override: Option<&[String]>,
 ) -> AppResult<NodeDto> {
     let node = node_repo::get_by_uid(db, uid)?
         .ok_or_else(|| AppError::NotFound(format!("笔记不存在：{uid}")))?;
@@ -217,15 +232,41 @@ pub fn save_note(
         return Err(AppError::InvalidPath("该节点不是笔记".into()));
     }
 
-    let incoming = parser::parse(incoming_text);
-    let meta_map = incoming.meta.clone().unwrap_or_default();
+    // --- 先读磁盘上的原文件，拿到 front-matter ---
+    let abs = vault.resolve(&node.rel_path)?;
+    let old_text = std::fs::read_to_string(&abs)?;
+    let (yaml_text, _old_body) = parser::split_front_matter(&old_text);
 
-    // 标题：用户在 front-matter 里写的优先，其次正文的一级标题，最后退回文件名
-    let title = parser::get_str(&meta_map, "title")
+    // front-matter 有三种情况，分别处理：
+    //   a) 有且 YAML 合法 → 正常合并（用户字段保留，托管字段覆盖）
+    //   b) 有但 YAML 坏了 → **原文照抄**，只换正文，绝不重建元数据
+    //   c) 原本就没有 → 新建一个（应用要往里写 id，这是 INV-1 的要求）
+    let mut raw_fm: Option<String> = None;
+    let mut meta_map = match yaml_text {
+        Some(y) => match serde_norway::from_str::<serde_norway::Mapping>(y) {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!("front-matter YAML 解析失败，保留原文不重建：{e}");
+                raw_fm = Some(y.to_string());
+                serde_norway::Mapping::new()
+            }
+        },
+        None => serde_norway::Mapping::new(),
+    };
+
+    // 标题：属性行传过来的优先，其次 front-matter 里的，再次正文的一级标题，最后退回文件名
+    let title = title_override
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| parser::derive_title_from_body(&incoming.body))
+        .or_else(|| parser::get_str(&meta_map, "title").filter(|s| !s.is_empty()))
+        .or_else(|| parser::derive_title_from_body(body))
         .unwrap_or_else(|| node.slug.clone());
-    let tags = parser::get_tags(&meta_map);
+
+    // 标签：同上
+    let tags = match tags_override {
+        Some(t) => t.to_vec(),
+        None => parser::get_tags(&meta_map),
+    };
 
     let managed = parser::ManagedMeta {
         uid: uid.to_string(),
@@ -234,10 +275,22 @@ pub fn save_note(
         created_at: node.created_at,
     };
     let now = parser::now_ms();
-    let new_content = parser::merge_and_serialize(&incoming, &managed, now)?;
+
+    let new_content = match raw_fm {
+        // 情况 b：YAML 坏了，原文照抄，只换正文
+        Some(raw) => parser::serialize_raw(&raw, body),
+        // 情况 a / c：正常合并
+        None => {
+            parser::set_str(&mut meta_map, "id", &managed.uid);
+            parser::set_str(&mut meta_map, "title", &managed.title);
+            parser::set_tags(&mut meta_map, &managed.tags);
+            parser::set_str(&mut meta_map, "created", &parser::format_timestamp(managed.created_at));
+            parser::set_str(&mut meta_map, "updated", &parser::format_timestamp(now));
+            parser::serialize(&meta_map, body)?
+        }
+    };
 
     // --- 第一步：改文件 ---
-    let abs = vault.resolve(&node.rel_path)?;
     atomic::write_atomic(&abs, &new_content)?;
 
     // --- 第二步：改索引 ---

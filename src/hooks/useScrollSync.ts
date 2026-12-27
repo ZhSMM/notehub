@@ -56,6 +56,42 @@ function collectSourceBlocks(preview: HTMLElement): HTMLElement[] {
 }
 
 /**
+ * 取编辑器"**当前真正可见**的第一行"的行号。
+ *
+ * 【为什么不能用 `view.viewportLineBlocks[0]`】
+ *   `viewportLineBlocks` 描述的是"**已经渲染出来**的行块"，不是"**看得到**的行块"。
+ *   文档比较短时（或者整个库都不大时），CodeMirror 会把整篇都渲染出来，
+ *   于是 `viewportLineBlocks[0]` **永远是第 1 行**——哪怕用户早就滚到了中间。
+ *
+ *   拿它当"视口顶部"会同时废掉两个方向：
+ *     · 编辑器 → 预览：永远拿第 1 行去对齐，预览被一次次拽回顶部；
+ *     · 预览 → 编辑器：判断"编辑器已经停在这一行了"恒成立，于是什么都不做。
+ *
+ * 【正确做法】
+ *   `view.lineBlockAtHeight(height)` 按**文档坐标**的高度找行块。
+ *   滚动容器的 `scrollTop` 正好就是"文档顶端到视口顶端"的高度，
+ *   所以 `lineBlockAtHeight(scrollDOM.scrollTop)` 拿到的正是视口顶部那一行。
+ *
+ *   （实测：滚到一半时它给出的行号与"DOM 里第一个还在可视区里的 .cm-line"
+ *     完全一致，文字也对得上。）
+ *
+ * @param view CodeMirror 视图
+ * @returns 视口顶部的行号；取不到时返回 null
+ */
+function firstVisibleLine(view: EditorView): number | null {
+  try {
+    const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop);
+    if (!block) {
+      return null;
+    }
+    return view.state.doc.lineAt(block.from).number;
+  } catch {
+    // 极端情况下（文档还没布局好）高度可能越界，忽略这一次同步即可
+    return null;
+  }
+}
+
+/**
  * 启用滚动同步。
  *
  * @param enabled 是否启用（只有分屏模式 + 用户没关掉时才为 true）
@@ -96,11 +132,13 @@ export function useScrollSync(enabled: boolean): void {
         }
 
         // 视口顶部的源码行号
-        const firstBlock = view.viewportLineBlocks[0];
-        if (!firstBlock) {
+        // 【为什么用 firstVisibleLine 而不是 viewportLineBlocks[0]】
+        //   见上面 firstVisibleLine 的注释：后者是"已渲染"的第一行，
+        //   短文档里恒等于第 1 行，会让同步永远对着第一行对齐。
+        const line = firstVisibleLine(view);
+        if (line === null) {
           return;
         }
-        const line = view.state.doc.lineAt(firstBlock.from).number;
 
         // 找到预览里对应的块
         const target = findBlockForLine(collectSourceBlocks(preview), line);
@@ -154,8 +192,10 @@ export function useScrollSync(enabled: boolean): void {
         const docLine = doc.line(line);
 
         // 已经在这一行就不用动了
-        const currentTop = view.viewportLineBlocks[0];
-        if (currentTop && doc.lineAt(currentTop.from).number === line) {
+        // 【注意】这里也要用"当前真正可见的行"，不能用 viewportLineBlocks[0]，
+        //   否则这个"已经在位"的判断会恒成立，滚动就永远不会发生。
+        const currentLine = firstVisibleLine(view);
+        if (currentLine !== null && currentLine === line) {
           return;
         }
 

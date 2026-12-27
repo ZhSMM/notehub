@@ -208,13 +208,27 @@ export function readNote(uid: string): Promise<NoteContentDto> {
  * 保存笔记（原子写文件 + 更新索引）。
  *
  * @param uid 笔记 uid
- * @param content 文件完整原文（含 front-matter）
+ * @param content **正文**（不含 front-matter）
+ * @param title 可选标题；不传 = 沿用文件里原来的标题
+ * @param tags 可选标签；不传 = 沿用文件里原来的标签
  * @returns 更新后的节点信息（标题、标签、更新时间可能已经变了）
  *
- * 后端签名：save_note(uid: String, content: String) -> NodeDto
+ * 后端签名：save_note(uid: String, content: String, title: Option<String>, tags: Option<Vec<String>>) -> NodeDto
+ *
+ * 【为什么只传正文】
+ *   front-matter 现在不在编辑器里显示，用户碰不到它。
+ *   所以元数据由后端从**磁盘上的原文件**里取——用户的自定义字段原样保留，
+ *   应用只接管 id / title / tags / created / updated。
  */
-export function saveNote(uid: string, content: string): Promise<NodeDto> {
-  return call<NodeDto>('save_note', { uid, content });
+export function saveNote(
+  uid: string,
+  content: string,
+  title?: string,
+  tags?: string[],
+): Promise<NodeDto> {
+  // 显式传 null 而不是 undefined：让"没传"这件事在 IPC 层是明确的，
+  // 后端收到 null 就表示"这一项沿用文件里原来的值"。
+  return call<NodeDto>('save_note', { uid, content, title: title ?? null, tags: tags ?? null });
 }
 
 /**

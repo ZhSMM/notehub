@@ -26,6 +26,7 @@ import { useEditorStore } from '../../store/editorStore';
 import { useScrollSyncStore } from '../../store/syncStore';
 import { useAutoSave } from '../../hooks/useAutoSave';
 import { createEditorView } from './CodeMirrorSetup';
+import { NoteMetaBar } from './NoteMetaBar';
 
 /**
  * 在编辑器里高亮搜索词，并跳到第一处命中。
@@ -148,10 +149,22 @@ export function EditorPane() {
       return;
     }
     const current = view.state.doc.toString();
+    // 先记住光标位置：文档整体换掉之后，尽量让光标还停在原来的地方。
+    //
+    // 【为什么要保留光标】
+    //   静默重新载入（比如你在 VSCode 里改了同一篇笔记）发生在你**正在看着屏幕**的时候。
+    //   如果把光标一律扔回开头，用户刚找到的位置就白找了——
+    //   这是"编辑时光标跳到页首"这个抱怨的另一半来源。
+    const { anchor, head } = view.state.selection.main;
+
     view.dispatch({
       changes: { from: 0, to: current.length, insert: pendingExternalContent },
     });
-    view.dispatch({ selection: { anchor: 0 } });
+    // 位置可能超出新文档的长度（比如外部改动把内容删短了），夹到合法范围内
+    const limit = pendingExternalContent.length;
+    view.dispatch({
+      selection: { anchor: Math.min(anchor, limit), head: Math.min(head, limit) },
+    });
     // 文档换好了，现在把 store 这个"镜像"也同步过去
     useEditorStore.getState().applyExternalContent(pendingExternalContent);
     useEditorStore.getState().clearExternalContentRequest();
@@ -170,6 +183,8 @@ export function EditorPane() {
 
   return (
     <section className="editor-pane">
+      {/* 属性行：标题和标签。front-matter 不在编辑器里显示，改它们走这里 */}
+      <NoteMetaBar />
       {/* 宿主 div 永远存在（见上面那段注释），CodeMirror 视图挂在这里 */}
       <div className="editor-pane__host" ref={containerRef} />
       {/* 没打开笔记时，盖一层提示；编辑器本身一直在，只是内容是空的 */}
