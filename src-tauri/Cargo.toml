@@ -1,0 +1,70 @@
+[package]
+name = "notehub"
+version = "0.1.0"
+description = "基于 Markdown 的本地笔记软件"
+authors = ["NoteHub"]
+edition = "2021"
+rust-version = "1.92"
+
+# lib 名以 _lib 结尾是 Tauri 2 的约定：
+# 桌面端是二进制 crate（main.rs），lib crate 承载全部业务代码，方便写单元测试。
+[lib]
+name = "notehub_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# YAML 解析/序列化。serde_yaml 已被官方归档，serde_norway 是活跃的替代品，
+# 关键点是它的 Mapping 保持插入顺序 —— 我们要原样保留用户自己写的 front-matter 字段顺序。
+serde_norway = "0.9"
+
+# SQLite。bundled 特性会从源码编译 SQLite（不依赖系统 sqlite3.dll），
+# 并且 libsqlite3-sys 在 bundled 构建里显式定义了 SQLITE_ENABLE_FTS5，
+# 所以全文检索（FTS5）开箱可用。
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+# UUID v7：前 48 位是毫秒时间戳，天然按时间有序，作为 SQLite 主键时索引局部性好。
+# v7 特性会自动带上 rng（getrandom）依赖。
+uuid = { version = "1.30", features = ["v7"] }
+
+# 压缩：导入导出 ZIP
+zip = "2"
+
+# 时间格式化：把 Unix 毫秒转成 ISO8601 字符串写进 front-matter，
+# 这样在 Git diff 里能一眼看出"上次修改时间"。
+chrono = "0.4"
+
+# 内容哈希：用于增量索引判定（文件变了没有）
+sha2 = "0.10"
+# 目录遍历：扫描笔记库
+walkdir = "2"
+# 文件监听：外部编辑器改动后同步索引
+notify = "8"
+
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# parking_lot 的 Mutex 没有 poison 机制，比 std::sync::Mutex 少一层 unwrap
+parking_lot = "0.12"
+
+[features]
+# 这个 feature 默认关闭；Tauri 2 里用于区分"开发模式"下的额外行为
+custom-protocol = ["tauri/custom-protocol"]
+
+[dev-dependencies]
+# 测试里用来创建临时目录当"虚拟笔记库"，测试结束后自动清理
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

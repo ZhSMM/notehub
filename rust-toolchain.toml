@@ -1,0 +1,12 @@
+# Rust 工具链版本锁定。
+#
+# 为什么要有这个文件：Tauri 2.13 要求 rust-version >= 1.92，
+# 团队里每个人的 Rust 版本可能不一样，锁定后 CI 和本地行为一致。
+#
+# 这里用 "stable" 而不是精确到补丁号（如 1.92.0）：
+# 精确版本会让 rustup 去下载一个独立的工具链副本，
+# 而国内镜像往往没有同步每一个补丁版本（容易 404）。
+# 用 stable 既能保证版本足够新，又不会触发额外下载。
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

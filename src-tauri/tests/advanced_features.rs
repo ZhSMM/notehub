@@ -1,0 +1,637 @@
+//! 集成测试：双链 / 导入导出 / 书签 / 最近打开。
+//!
+//! 【为什么单独开一个测试文件】
+//! `note_lifecycle.rs` 测的是"笔记的增删改查"这条主线。
+//! 这一轮补齐的是**外围能力**（双链、导入导出、书签、最近打开），
+//! 它们和主线的交互点各不相同，单独放一个文件更好定位失败原因。
+//!
+//! 【和单元测试的区别】
+//! 单元测试只能验证"一个函数返回了什么"；
+//! 这里的每个用例都跑完整链路：**改文件 → 改索引 → 再从磁盘/索引两头核对**，
+//! 因为这一轮功能最容易出的 bug 就是"文件改了但索引没跟上"（或反过来）。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use notehub_lib::db::pool;
+use notehub_lib::fs::vault::Vault;
+use notehub_lib::models::dto::ExportFormat;
+use notehub_lib::services::{backup_service, note_service, wikilink_service};
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+/// 准备一个虚拟笔记库 + 一个独立的索引库目录。
+///
+/// 【两个目录不能合并】索引数据库放在笔记库里面的话，
+/// 扫描器会把索引目录也当成笔记库的子目录。
+fn setup() -> (TempDir, TempDir, Vault, Connection) {
+    let vault_dir = TempDir::new().unwrap();
+    let app_dir = TempDir::new().unwrap();
+    let vault = Vault::open(vault_dir.path()).unwrap();
+    let db = pool::open(app_dir.path(), &vault).unwrap();
+    (vault_dir, app_dir, vault, db)
+}
+
+/// 再准备一个**独立的**笔记库，用来验证"导出 → 导入到另一个库"。
+fn setup_other() -> (TempDir, TempDir, Vault, Connection) {
+    setup()
+}
+
+// ============================================================================
+// 双链
+// ============================================================================
+
+#[test]
+fn 双链能解析到目标笔记() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "Tauri 架构").unwrap();
+
+    let target = wikilink_service::resolve(&db, "Tauri 架构").unwrap();
+    assert!(target.exists, "应该找到目标笔记");
+    assert_eq!(target.uid.as_deref(), Some(note.uid.as_str()));
+    assert!(!target.ambiguous, "只有一个同名，不该有歧义");
+
+    // 大小写不敏感（用户手写的大小写经常和文件名不一致）
+    let target = wikilink_service::resolve(&db, "tauri 架构").unwrap();
+    assert!(target.exists, "解析标题应该忽略大小写");
+    assert_eq!(target.uid.as_deref(), Some(note.uid.as_str()));
+}
+
+#[test]
+fn 双链指向不存在的笔记时不报错() {
+    let (_vd, _ad, _vault, db) = setup();
+
+    let target = wikilink_service::resolve(&db, "还没写的笔记").unwrap();
+    assert!(!target.exists);
+    assert!(target.uid.is_none(), "不存在的笔记没有 uid");
+    assert!(!target.ambiguous);
+    assert_eq!(target.title, "还没写的笔记", "原样返回用户写的标题");
+}
+
+#[test]
+fn 同名笔记会让双链标记为歧义() {
+    let (_vd, _ad, vault, db) = setup();
+    let f1 = note_service::create_folder(&vault, &db, None, "甲").unwrap();
+    let f2 = note_service::create_folder(&vault, &db, None, "乙").unwrap();
+    let a = note_service::create_note(&vault, &db, Some(&f1.uid), "读书笔记").unwrap();
+    let b = note_service::create_note(&vault, &db, Some(&f2.uid), "读书笔记").unwrap();
+
+    // 两个文件夹里各有一篇"读书笔记"：文件名不同，但**标题**相同
+    assert_ne!(a.rel_path, b.rel_path);
+    assert_eq!(a.title, b.title);
+    assert_ne!(a.uid, b.uid, "uid 必须不同，否则书签/双链全串了");
+
+    let target = wikilink_service::resolve(&db, "读书笔记").unwrap();
+    assert!(target.exists);
+    assert!(target.ambiguous, "同名应该被标记为歧义，让前端提示用户");
+}
+
+#[test]
+fn 双链能按文件名解析() {
+    let (_vd, _ad, vault, db) = setup();
+    // 文件名是 "Rust 入门.md"，但 front-matter 里的标题被改成了别的
+    let note = note_service::create_note(&vault, &db, None, "Rust 入门").unwrap();
+    let content = note_service::read_note(&vault, &db, &note.uid).unwrap();
+    let renamed = content.content.replace("title: Rust 入门", "title: 随便改的标题");
+    note_service::save_note(&vault, &db, &note.uid, &renamed).unwrap();
+
+    // 用**文件名**也能解析到（用户可能只记得文件名）
+    let target = wikilink_service::resolve(&db, "Rust 入门").unwrap();
+    assert!(target.exists, "应该能按文件名回退匹配");
+    assert_eq!(target.uid.as_deref(), Some(note.uid.as_str()));
+}
+
+#[test]
+fn 双链标题列表只包含笔记() {
+    let (_vd, _ad, vault, db) = setup();
+    note_service::create_folder(&vault, &db, None, "文件夹").unwrap();
+    note_service::create_note(&vault, &db, None, "笔记甲").unwrap();
+    note_service::create_note(&vault, &db, None, "笔记乙").unwrap();
+
+    let titles = wikilink_service::all_titles(&db).unwrap();
+    assert_eq!(titles.len(), 2, "只有笔记参与双链，文件夹不参与：{titles:?}");
+    assert!(titles.iter().any(|(_, t)| t == "笔记甲"));
+    assert!(titles.iter().any(|(_, t)| t == "笔记乙"));
+}
+
+// ============================================================================
+// 导出
+// ============================================================================
+
+#[test]
+fn 导出单篇笔记为md会保留front_matter() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "导出测试").unwrap();
+
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("导出测试.md");
+    let path = backup_service::export(
+        &vault,
+        &db,
+        &[note.uid.clone()],
+        ExportFormat::Md,
+        &dest,
+    )
+    .unwrap();
+    assert!(Path::new(&path).exists(), "导出的文件应该真的存在");
+
+    let content = std::fs::read_to_string(&dest).unwrap();
+    assert!(content.contains("id:"), "front-matter 的 id 要保留：{content}");
+    assert!(content.contains("title: 导出测试"), "标题要保留");
+}
+
+#[test]
+fn 导出多篇为md会被拒绝() {
+    let (_vd, _ad, vault, db) = setup();
+    let a = note_service::create_note(&vault, &db, None, "甲").unwrap();
+    let b = note_service::create_note(&vault, &db, None, "乙").unwrap();
+
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("out.md");
+    let res = backup_service::export(
+        &vault,
+        &db,
+        &[a.uid.clone(), b.uid.clone()],
+        ExportFormat::Md,
+        &dest,
+    );
+    assert!(res.is_err(), "导出成单文件时只能选一篇笔记");
+    assert!(!dest.exists(), "失败时不应该留下半个文件");
+}
+
+#[test]
+fn 导出子树为zip会保留目录结构() {
+    let (_vd, _ad, vault, db) = setup();
+    let folder = note_service::create_folder(&vault, &db, None, "项目").unwrap();
+    note_service::create_note(&vault, &db, Some(&folder.uid), "需求").unwrap();
+    note_service::create_note(&vault, &db, Some(&folder.uid), "设计").unwrap();
+
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("项目.zip");
+    backup_service::export(
+        &vault,
+        &db,
+        &[folder.uid.clone()],
+        ExportFormat::Zip,
+        &dest,
+    )
+    .unwrap();
+
+    let f = std::fs::File::open(&dest).unwrap();
+    let mut archive = zip::ZipArchive::new(f).unwrap();
+    let names: Vec<String> = (0..archive.len())
+        .map(|i| archive.by_index(i).unwrap().name().to_string())
+        .collect();
+
+    assert_eq!(names.len(), 2, "应该有两个文件：{names:?}");
+    assert!(
+        names.iter().all(|n| n.starts_with("项目/")),
+        "目录结构要保留：{names:?}"
+    );
+    assert!(names.iter().any(|n| n.ends_with("需求.md")), "{names:?}");
+    assert!(names.iter().any(|n| n.ends_with("设计.md")), "{names:?}");
+}
+
+// ============================================================================
+// 导入
+// ============================================================================
+
+#[test]
+fn 导入同名笔记不会覆盖原文件() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "同名笔记").unwrap();
+    let original = std::fs::read_to_string(vault.root().join("同名笔记.md")).unwrap();
+
+    // 把同一个文件当成"从外面拿进来的文件"再导入一次
+    let src = TempDir::new().unwrap();
+    let external = src.path().join("同名笔记.md");
+    std::fs::write(&external, &original).unwrap();
+
+    let report = backup_service::import(&vault, &db, &[external], None).unwrap();
+    assert_eq!(report.imported, 1, "应该导入成功：{report:?}");
+    assert_eq!(report.renamed, 1, "id 冲突要重新分配并计数");
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+    // 原文件内容一个字都不能少
+    let after = std::fs::read_to_string(vault.root().join("同名笔记.md")).unwrap();
+    assert_eq!(after, original, "原文件不能被覆盖");
+
+    // 新文件用**合法**的 markdown 名字（序号加在 .md 之前）
+    assert!(
+        vault.root().join("同名笔记 (2).md").exists(),
+        "新文件应叫『同名笔记 (2).md』，不能是『同名笔记.md (2)』——后者不是合法 markdown 文件名"
+    );
+
+    // 两篇笔记 uid 不同（否则书签、双链、重命名全都会串）
+    let nodes = notehub_lib::db::repo::node_repo::list_children(&db, None).unwrap();
+    let notes: Vec<_> = nodes.iter().filter(|n| n.kind == 1).collect();
+    assert_eq!(notes.len(), 2, "库里应该有两篇笔记");
+    assert_ne!(notes[0].uid, notes[1].uid, "uid 不能重复");
+
+    // 副本必须拿到**新**的 uid（并且这个新 uid 已经写回文件）
+    let copy = notehub_lib::db::repo::node_repo::get_by_rel_path(&db, "同名笔记 (2).md")
+        .unwrap()
+        .expect("副本应该已入索引");
+    assert_ne!(copy.uid, note.uid, "副本必须重新分配 uid");
+    let copy_content = std::fs::read_to_string(vault.root().join("同名笔记 (2).md")).unwrap();
+    assert!(
+        copy_content.contains(&format!("id: {}", copy.uid)),
+        "新 uid 必须写回文件，否则下次扫描又会冲突：{copy_content}"
+    );
+}
+
+/// Windows 的文件系统**不区分大小写**，所以 "笔记.md" 和 "笔记.MD" 其实是同一个文件。
+/// 如果导入时不做主干预判，后导入的那个会**直接覆盖**用户原来的笔记。
+/// 这个用例锁住这条防线。
+#[test]
+fn 导入时大小写不同的同名文件也不会覆盖() {
+    let (_vd, _ad, vault, db) = setup();
+    let original = note_service::create_note(&vault, &db, None, "笔记").unwrap();
+    let original_content = std::fs::read_to_string(vault.root().join("笔记.md")).unwrap();
+
+    let src = TempDir::new().unwrap();
+    let external = src.path().join("笔记.MD");
+    std::fs::write(&external, "# 另一个文件\n\n内容不同。\n").unwrap();
+
+    let report = backup_service::import(&vault, &db, &[external], None).unwrap();
+    assert_eq!(report.imported, 1, "{report:?}");
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+    // 原文件内容一个字都没变
+    let after = std::fs::read_to_string(vault.root().join("笔记.md")).unwrap();
+    assert_eq!(after, original_content, "大小写不同的同名文件不能覆盖原件");
+    assert_eq!(original.title, "笔记");
+
+    // 新文件另起了一个名字
+    assert!(
+        vault.root().join("笔记 (2).md").exists(),
+        "应该另存为『笔记 (2).md』"
+    );
+}
+
+#[test]
+fn 导入zip会保留子目录结构() {
+    let (_vd, _ad, vault, db) = setup();
+    let folder = note_service::create_folder(&vault, &db, None, "项目").unwrap();
+    note_service::create_note(&vault, &db, Some(&folder.uid), "需求").unwrap();
+
+    // 导出成 zip
+    let out = TempDir::new().unwrap();
+    let zip_path = out.path().join("项目.zip");
+    backup_service::export(
+        &vault,
+        &db,
+        &[folder.uid.clone()],
+        ExportFormat::Zip,
+        &zip_path,
+    )
+    .unwrap();
+
+    // 导入到**另一个库**
+    let (_vd2, _ad2, vault2, db2) = setup_other();
+    let report = backup_service::import(&vault2, &db2, &[zip_path], None).unwrap();
+    assert_eq!(report.imported, 1, "{report:?}");
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+    assert!(
+        vault2.root().join("项目/需求.md").exists(),
+        "子目录结构要保留，库里应该有 项目/需求.md"
+    );
+    let node =
+        notehub_lib::db::repo::node_repo::get_by_rel_path(&db2, "项目/需求.md")
+            .unwrap()
+            .expect("导入的笔记应该已入索引");
+    assert_eq!(node.title, "需求");
+}
+
+#[test]
+fn 导入zip会挡住路径穿越() {
+    let (_vd, _ad, vault, db) = setup();
+
+    // 手工造一个"恶意" ZIP：文件名是 ../evil.md
+    //
+    // 【为什么要测这个】
+    // 解压时如果直接拼路径 `temp_dir/../evil.md`，文件就写到临时目录外面去了。
+    // 这就是著名的 "zip slip" 漏洞。解压器必须用 `enclosed_name()` 挡住它。
+    let src = TempDir::new().unwrap();
+    let evil_zip = src.path().join("evil.zip");
+    {
+        let file = std::fs::File::create(&evil_zip).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("../evil.md", opts).unwrap();
+        zw.write_all("# 被穿越出来的文件".as_bytes()).unwrap();
+        zw.start_file("正常.md", opts).unwrap();
+        zw.write_all("# 正常文件".as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let report = backup_service::import(&vault, &db, &[evil_zip], None).unwrap();
+    assert_eq!(report.imported, 1, "只有正常文件该被导入：{report:?}");
+
+    // 恶意文件不能落到临时目录的上一层
+    let escaped = std::env::temp_dir().join("evil.md");
+    assert!(
+        !escaped.exists(),
+        "路径穿越必须被挡住，逃逸文件不应出现在 {}",
+        escaped.display()
+    );
+    // 也不能出现在库外面（库是临时目录，逃逸目标是它的上级）
+    let outside = vault.root().parent().unwrap().join("evil.md");
+    assert!(!outside.exists(), "不能写到库外面：{}", outside.display());
+}
+
+#[test]
+fn 导入不支持的格式会被跳过() {
+    let (_vd, _ad, vault, db) = setup();
+
+    let src = TempDir::new().unwrap();
+    let txt = src.path().join("说明.txt");
+    std::fs::write(&txt, "hello").unwrap();
+
+    let report = backup_service::import(&vault, &db, &[txt], None).unwrap();
+    assert_eq!(report.imported, 0);
+    assert_eq!(report.skipped, 1, "非 markdown 文件应该被跳过：{report:?}");
+}
+
+// ============================================================================
+// 书签
+// ============================================================================
+
+#[test]
+fn 书签会写进front_matter并且能列出来() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "要加书签的笔记").unwrap();
+
+    let toggled = note_service::toggle_star(&vault, &db, &note.uid).unwrap();
+    assert!(toggled.is_starred, "切换后应该是已加书签");
+
+    // 【关键】书签必须落盘，不能只存在数据库里
+    let content = std::fs::read_to_string(vault.root().join("要加书签的笔记.md")).unwrap();
+    assert!(
+        content.contains("starred: true"),
+        "书签要写进 front-matter：{content}"
+    );
+
+    let list = note_service::list_starred(&db).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].uid, note.uid);
+
+    // 再点一次取消
+    let toggled = note_service::toggle_star(&vault, &db, &note.uid).unwrap();
+    assert!(!toggled.is_starred);
+    assert!(note_service::list_starred(&db).unwrap().is_empty());
+}
+
+#[test]
+fn 重建索引后书签不会丢() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "重要笔记").unwrap();
+    note_service::toggle_star(&vault, &db, &note.uid).unwrap();
+
+    // 模拟"索引数据库损坏/被删了"，然后从文件重建
+    db.execute_batch("DELETE FROM nodes").unwrap();
+    notehub_lib::fs::scanner::scan(
+        &vault,
+        &db,
+        &notehub_lib::fs::scanner::ScanOptions::default(),
+    )
+    .unwrap();
+
+    let list = note_service::list_starred(&db).unwrap();
+    assert_eq!(list.len(), 1, "书签是用户语义，重建索引后必须还在");
+    assert_eq!(list[0].uid, note.uid);
+}
+
+#[test]
+fn 文件夹的书签存在侧车文件里() {
+    let (_vd, _ad, vault, db) = setup();
+    let folder = note_service::create_folder(&vault, &db, None, "重要目录").unwrap();
+
+    let toggled = note_service::toggle_star(&vault, &db, &folder.uid).unwrap();
+    assert!(toggled.is_starred);
+
+    // 文件夹没有 front-matter，状态存在 .notehub/meta.json 里
+    let sidecar = vault.root().join("重要目录/.notehub/meta.json");
+    assert!(sidecar.exists(), "侧车文件应该存在：{}", sidecar.display());
+    let raw = std::fs::read_to_string(&sidecar).unwrap();
+    assert!(raw.contains("\"starred\": true"), "侧车里要记书签：{raw}");
+
+    // 重建索引后同样不能丢
+    db.execute_batch("DELETE FROM nodes").unwrap();
+    notehub_lib::fs::scanner::scan(
+        &vault,
+        &db,
+        &notehub_lib::fs::scanner::ScanOptions::default(),
+    )
+    .unwrap();
+    let list = note_service::list_starred(&db).unwrap();
+    assert_eq!(list.len(), 1, "文件夹书签重建后也要还在");
+}
+
+// ============================================================================
+// 最近打开
+// ============================================================================
+
+#[test]
+fn 最近打开按时间倒序排列() {
+    let (_vd, _ad, vault, db) = setup();
+    let a = note_service::create_note(&vault, &db, None, "先打开的").unwrap();
+    let b = note_service::create_note(&vault, &db, None, "后打开的").unwrap();
+
+    note_service::touch_recent(&db, &a.uid).unwrap();
+    // 毫秒级时间戳：等一小会儿，保证两次记录的时间不同
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_service::touch_recent(&db, &b.uid).unwrap();
+
+    let list = note_service::list_recent(&db, 10).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].uid, b.uid, "最近打开的排最前");
+    assert_eq!(list[1].uid, a.uid);
+
+    // 再打开一次 a，它应该升到最前
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_service::touch_recent(&db, &a.uid).unwrap();
+    let list = note_service::list_recent(&db, 10).unwrap();
+    assert_eq!(list[0].uid, a.uid, "再次打开后应该排到最前");
+    assert_eq!(list.len(), 2, "重复打开不产生重复条目");
+}
+
+#[test]
+fn 最近打开有数量上限且不包含已删除的笔记() {
+    let (_vd, _ad, vault, db) = setup();
+    let a = note_service::create_note(&vault, &db, None, "甲").unwrap();
+    let b = note_service::create_note(&vault, &db, None, "乙").unwrap();
+
+    note_service::touch_recent(&db, &a.uid).unwrap();
+    note_service::touch_recent(&db, &b.uid).unwrap();
+
+    assert_eq!(note_service::list_recent(&db, 1).unwrap().len(), 1, "limit 要生效");
+
+    // 删掉一篇，最近列表里不该再出现它
+    note_service::delete_to_trash(&vault, &db, &b.uid).unwrap();
+    let list = note_service::list_recent(&db, 10).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].uid, a.uid);
+}
+
+/// 导出再导入的往返测试：这是用户最常见的用法。
+#[test]
+fn 导出再导入能完整还原笔记() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "往返测试").unwrap();
+    let content = note_service::read_note(&vault, &db, &note.uid).unwrap();
+    let edited = content.content.replace("---", "---").to_string() + "\n\n## 新增的一节\n\n往返内容。\n";
+    note_service::save_note(&vault, &db, &note.uid, &edited).unwrap();
+
+    // 导出成 md
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("往返.md");
+    backup_service::export(
+        &vault,
+        &db,
+        &[note.uid.clone()],
+        ExportFormat::Md,
+        &dest,
+    )
+    .unwrap();
+
+    // 导入到另一个库
+    let (_vd2, _ad2, vault2, db2) = setup_other();
+    let report = backup_service::import(&vault2, &db2, &[dest], None).unwrap();
+    assert_eq!(report.imported, 1, "{report:?}");
+
+    let imported = notehub_lib::db::repo::node_repo::list_children(&db2, None)
+        .unwrap()
+        .into_iter()
+        .find(|n| n.kind == 1)
+        .expect("导入后应该有一篇笔记");
+    assert_eq!(imported.title, "往返测试");
+
+    let body = std::fs::read_to_string(vault2.root().join("往返.md")).unwrap();
+    assert!(body.contains("往返内容"), "正文要完整：{body}");
+    assert!(body.contains("id:"), "front-matter 要完整：{body}");
+}
+
+/// 导出时如果目标路径的父目录不存在，应该自动创建。
+#[test]
+fn 导出到不存在的目录会自动创建() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "深层导出").unwrap();
+
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("a/b/c/深层导出.md");
+    assert!(!dest.parent().unwrap().exists());
+
+    backup_service::export(&vault, &db, &[note.uid.clone()], ExportFormat::Md, &dest).unwrap();
+    assert!(dest.exists(), "父目录应该被自动创建");
+}
+
+/// 导入到指定文件夹（而不是库根）。
+#[test]
+fn 导入可以指定目标文件夹() {
+    let (_vd, _ad, vault, db) = setup();
+    let folder = note_service::create_folder(&vault, &db, None, "归档").unwrap();
+
+    let src = TempDir::new().unwrap();
+    let external = src.path().join("外部来的.md");
+    std::fs::write(&external, "# 外部来的\n\n内容").unwrap();
+
+    let report =
+        backup_service::import(&vault, &db, &[external], Some(&folder.uid)).unwrap();
+    assert_eq!(report.imported, 1, "{report:?}");
+    assert!(
+        vault.root().join("归档/外部来的.md").exists(),
+        "应该落在指定文件夹里"
+    );
+}
+
+/// 导入的文件如果带了已存在的 id，必须重新分配一个，否则两篇笔记共享 UUID。
+#[test]
+fn 导入时id冲突会被重新分配() {
+    let (_vd, _ad, vault, db) = setup();
+    let original = note_service::create_note(&vault, &db, None, "原件").unwrap();
+
+    // 造一个"副本"，内容与原件完全一致（所以 id 也一样）
+    let src = TempDir::new().unwrap();
+    let copy = src.path().join("副本.md");
+    std::fs::copy(vault.root().join("原件.md"), &copy).unwrap();
+
+    let report = backup_service::import(&vault, &db, &[copy], None).unwrap();
+    assert_eq!(report.imported, 1);
+    assert_eq!(report.renamed, 1, "id 冲突要计数：{report:?}");
+
+    // 副本文件里的 id 必须被改写成新值
+    let copied_content = std::fs::read_to_string(vault.root().join("副本.md")).unwrap();
+    assert!(
+        !copied_content.contains(&format!("id: {}", original.uid)),
+        "副本不能沿用原件的 id：{copied_content}"
+    );
+
+    // 索引里两个 uid 必须不同
+    let notes: Vec<String> = notehub_lib::db::repo::node_repo::list_children(&db, None)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == 1)
+        .map(|n| n.uid)
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert_ne!(notes[0], notes[1]);
+}
+
+/// 路径辅助：把相对路径拼成绝对路径，方便断言。
+#[allow(dead_code)]
+fn abs(vault: &Vault, rel: &str) -> PathBuf {
+    vault.root().join(rel)
+}
+
+/// "另存为"：把编辑框里的内容写到一个新文件，且**不改动**原笔记。
+#[test]
+fn 另存为会写新文件且不动原笔记() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "原始笔记").unwrap();
+    let original = std::fs::read_to_string(vault.root().join("原始笔记.md")).unwrap();
+
+    // 这是"编辑框里那份还没保存的内容"
+    let my_content = "# 原始笔记\n\n我在应用里改的版本。\n";
+
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("我的版本.md");
+
+    let written = backup_service::save_note_as(&db, &note.uid, my_content, &dest).unwrap();
+    assert!(Path::new(&written).exists(), "另存的文件应该真的存在");
+
+    // 写出去的内容就是编辑框里那份
+    let saved = std::fs::read_to_string(&dest).unwrap();
+    assert_eq!(saved, my_content, "另存的内容必须是调用方给的那份");
+
+    // 原笔记一个字节都没变
+    let after = std::fs::read_to_string(vault.root().join("原始笔记.md")).unwrap();
+    assert_eq!(after, original, "另存为不能改动原笔记");
+}
+
+/// 另存到一个不存在的目录，应该自动创建。
+#[test]
+fn 另存为会自动创建目标目录() {
+    let (_vd, _ad, vault, db) = setup();
+    let note = note_service::create_note(&vault, &db, None, "笔记").unwrap();
+
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("深/层/目录/副本.md");
+    assert!(!dest.parent().unwrap().exists());
+
+    backup_service::save_note_as(&db, &note.uid, "# 副本", &dest).unwrap();
+    assert!(dest.exists(), "父目录应该被自动创建");
+}
+
+/// 另存时如果 uid 不存在，应该报错而不是写出一个野文件。
+#[test]
+fn 另存为遇到不存在的笔记会报错() {
+    let (_vd, _ad, _vault, db) = setup();
+    let out = TempDir::new().unwrap();
+    let dest = out.path().join("x.md");
+
+    let res = backup_service::save_note_as(&db, "根本不存在的-uid", "内容", &dest);
+    assert!(res.is_err(), "uid 不存在时必须报错");
+    assert!(!dest.exists(), "失败时不应该留下文件");
+}

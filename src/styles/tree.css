@@ -1,0 +1,451 @@
+/*
+ * ============================================================================
+ * 左栏目录树
+ * ============================================================================
+ */
+
+.tree-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+}
+
+.tree-panel__toolbar {
+  display: flex;
+  gap: 4px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tree-panel__button {
+  flex: 1;
+  justify-content: center;
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+}
+
+.tree-panel__create {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.tree-panel__create-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.tree-panel__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0 12px;
+}
+
+.tree-panel__empty {
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
+/* 单个节点行 */
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding-right: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+}
+
+.tree-row:hover {
+  background: var(--hover);
+}
+
+.tree-row--selected {
+  background: var(--selected);
+}
+
+.tree-row--selected:hover {
+  background: var(--selected);
+}
+
+.tree-row--renaming {
+  cursor: default;
+}
+
+.tree-row__chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+.tree-row__icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.tree-row__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-row__tags {
+  display: inline-flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.tag-chip {
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 0 5px;
+  border-radius: 8px;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+/* 悬停才出现的操作按钮 */
+.tree-row__actions {
+  display: inline-flex;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.tree-row:hover .tree-row__actions {
+  opacity: 1;
+}
+
+.tree-row__actions button {
+  padding: 2px;
+  color: var(--fg-muted);
+  border-radius: 4px;
+}
+
+.tree-row__actions button:hover {
+  color: var(--fg);
+}
+
+/* 已收藏的节点：星标按钮常亮（不只悬停时可见） */
+.tree-row__star.is-starred {
+  color: var(--warning);
+  opacity: 1;
+}
+
+.tree-row__loading {
+  font-size: 10px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+/* 行内输入框 */
+.inline-input {
+  width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+
+/* ============================================================================
+ * 标签筛选条
+ * ==========================================================================*/
+
+.tag-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.tag-filter__chip {
+  font-size: 11px;
+  line-height: 1.6;
+  padding: 1px 8px;
+  border-radius: 10px;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.tag-filter__chip:hover {
+  color: var(--fg);
+}
+
+.tag-filter__chip.is-active {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+
+.tag-filter__count {
+  margin-left: 4px;
+  opacity: 0.75;
+}
+
+/* 筛选模式提示条 */
+.tree-panel__filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.tree-panel__filter-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-panel__filter-clear {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--accent);
+  padding: 2px 6px;
+}
+
+/* ============================================================================
+ * 拖放（拖拽移动）
+ * ==========================================================================*/
+
+/* 正在被拖动的那一行：半透明 */
+.tree-row--dragging {
+  opacity: 0.45;
+}
+
+/* 放置目标：放进文件夹里 → 整行高亮 */
+.tree-row--drop-inside {
+  background: var(--selected);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+/* 放置目标：插到它前面 → 顶部一条线 */
+.tree-row--drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+/* 放置目标：插到它后面 → 底部一条线 */
+.tree-row--drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* 拖到树的空白处 = 放到库根 */
+.tree-panel__body--drop-root {
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+  background: var(--selected);
+}
+
+/* ============================================================================
+ * 「最近」分区
+ * ==========================================================================*/
+
+.recent-section {
+  border-bottom: 1px solid var(--border);
+}
+
+.recent-section__header {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  border-radius: 0;
+}
+
+.recent-section__header:hover {
+  color: var(--fg);
+}
+
+.recent-section__count {
+  margin-left: auto;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.recent-section__list {
+  max-height: 160px;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+
+.recent-section__empty {
+  margin: 4px 0 8px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.recent-section__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 8px 3px 22px;
+  text-align: left;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.recent-section__item:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.recent-section__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ============================================================================
+ * 搜索面板（浮在目录树上面）
+ * ==========================================================================*/
+
+.search-panel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: 70%;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+}
+
+.search-panel__field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+}
+
+.search-panel__icon {
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.search-panel__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+
+.search-panel__input:focus {
+  border: none;
+}
+
+.search-panel__spinner {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.search-panel__close {
+  padding: 2px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.search-panel__results {
+  border-top: 1px solid var(--border);
+  padding: 4px;
+}
+
+.search-panel__empty {
+  margin: 12px 8px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.search-panel__count {
+  margin: 4px 8px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.search-panel__result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 6px 8px;
+  text-align: left;
+  color: var(--fg);
+  border-radius: 6px;
+}
+
+.search-panel__result:hover {
+  background: var(--hover);
+}
+
+.search-panel__result-title {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-panel__result-path {
+  font-size: 11px;
+  color: var(--fg-muted);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+/* 命中片段：普通部分由 React 自动转义，命中部分用 <mark> 标黄 */
+.search-panel__result-snippet {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--fg-muted);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.search-panel__result-snippet mark {
+  background: rgba(255, 196, 0, 0.35);
+  color: var(--fg);
+  border-radius: 2px;
+  padding: 0 1px;
+}

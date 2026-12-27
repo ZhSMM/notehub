@@ -1,0 +1,35 @@
+# ===== Rust / Tauri =====
+/src-tauri/target/
+/src-tauri/gen/schemas/
+
+# ===== 前端 =====
+node_modules/
+dist/
+.vite/
+
+# ===== 依赖与工具缓存 =====
+.pnpm-store/
+
+# ===== 运行时产生的数据 =====
+# 索引数据库放在系统应用数据目录，不在项目里；
+# 但万一有人把 vault 放在项目内，也要忽略掉
+*.db
+*.db-wal
+*.db-shm
+
+# 界面验收用的临时夹具（用 scripts/prepare-test-vault.ps1 重建）
+/gui-test-vault/
+/gui-test-vault.bak/
+# 验收脚本的产物（导出的 ZIP、解压出来的目录）
+/out/
+
+# ===== 编辑器与系统 =====
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# ===== 日志 =====
+*.log

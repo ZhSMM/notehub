@@ -1,0 +1,17 @@
+{
+  "// ": "这个 tsconfig 只负责类型检查 vite.config.ts（构建工具的配置文件）。它和 src/ 下的业务代码用不同的编译目标，所以单独一份。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true
+  },
+  "include": ["vite.config.ts"]
+}
