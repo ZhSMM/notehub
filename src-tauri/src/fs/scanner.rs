@@ -447,9 +447,12 @@ mod tests {
     /// 会连同里面的文件一起删掉，索引库被删了测试就没意义了。
     fn setup() -> (tempfile::TempDir, tempfile::TempDir, Vault, Connection) {
         let vault_dir = tempfile::tempdir().unwrap();
+            // `app_dir` 现在模拟的是**旧版本**放索引的位置（%APPDATA%\com.notehub.desktop\）。
+    // 索引已经搬进笔记库了，但升级时需要从这里把旧索引搬过去，
+    // 所以这个临时目录留下来当"旧位置"的替身。
         let app_dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(vault_dir.path()).unwrap();
-        let db = pool::open(app_dir.path(), &vault).unwrap();
+        let db = pool::open(&vault, None).unwrap();
         (vault_dir, app_dir, vault, db)
     }
 

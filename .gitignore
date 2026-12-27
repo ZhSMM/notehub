@@ -11,8 +11,9 @@ dist/
 .pnpm-store/
 
 # ===== 运行时产生的数据 =====
-# 索引数据库放在系统应用数据目录，不在项目里；
-# 但万一有人把 vault 放在项目内，也要忽略掉
+# 索引数据库和日志放在**用户自己的笔记库**里（<库根>/.notehub/），
+# 打开库时应用还会自动在库根生成一份 .gitignore 把它们排除掉。
+# 但仓库里的示例库是主仓库的一部分，它的 .gitignore 要在这里单独排除。
 *.db
 *.db-wal
 *.db-shm
@@ -22,6 +23,11 @@ dist/
 /gui-test-vault.bak/
 # 验收脚本的产物（导出的 ZIP、解压出来的目录）
 /out/
+
+# 示例库（example-vault/）被 NoteHub 打开后生成的东西
+/example-vault/.notehub/trash/
+/example-vault/.notehub/notehub.log
+/example-vault/.gitignore
 
 # ===== 编辑器与系统 =====
 .DS_Store

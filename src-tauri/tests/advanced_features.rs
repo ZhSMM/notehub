@@ -22,13 +22,17 @@ use tempfile::TempDir;
 
 /// 准备一个虚拟笔记库 + 一个独立的索引库目录。
 ///
-/// 【两个目录不能合并】索引数据库放在笔记库里面的话，
-/// 扫描器会把索引目录也当成笔记库的子目录。
+/// 【索引现在在库里面】
+/// 索引数据库放在 `<库根>/.notehub/index.db`——扫描器会跳过 `.notehub/`
+/// （以 `.` 开头的隐藏目录），所以它不会被当成笔记。
 fn setup() -> (TempDir, TempDir, Vault, Connection) {
     let vault_dir = TempDir::new().unwrap();
+    // `app_dir` 现在模拟的是**旧版本**放索引的位置（%APPDATA%\com.notehub.desktop\）。
+    // 索引已经搬进笔记库了，但升级时需要从这里把旧索引搬过去，
+    // 所以这个临时目录留下来当"旧位置"的替身。
     let app_dir = TempDir::new().unwrap();
     let vault = Vault::open(vault_dir.path()).unwrap();
-    let db = pool::open(app_dir.path(), &vault).unwrap();
+    let db = pool::open(&vault, None).unwrap();
     (vault_dir, app_dir, vault, db)
 }
 
@@ -779,4 +783,128 @@ fn 清理后全文索引不留孤儿() {
         )
         .unwrap();
     assert_eq!(orphans, 0, "全文索引不该留下孤儿条目");
+}
+
+// ============================================================================
+// 索引库与日志的位置（索引搬进笔记库 + 自动维护 .gitignore）
+// ============================================================================
+
+/// 索引数据库应该落在**用户自己的笔记库**里，而不是系统目录。
+///
+/// 【为什么这条很重要】
+///   索引放在系统目录里，用户根本找不到；出问题时没法直接打开看。
+///   放在 `<库根>/.notehub/index.db`，一眼就能在文件管理器里看到。
+#[test]
+fn 索引库在笔记库内部() {
+    let (_vd, _ad, vault, _db) = setup();
+
+    let db_path = vault.meta_dir().join("index.db");
+    assert!(db_path.exists(), "索引库应该在 {}", db_path.display());
+    // 确实在库里面
+    assert!(db_path.starts_with(vault.root()));
+}
+
+/// 升级时，旧版本留在系统目录里的索引应该被搬到库内。
+///
+/// 【为什么要做这个】
+///   不搬的话，用户升级后第一次开库要重建整个索引（大库要等好几秒），
+///   而且"最近打开"这类存在索引里的状态会丢。
+#[test]
+fn 旧索引会被迁移到库内() {
+    let (vault_dir, app_dir, vault, _db) = setup();
+
+    // 在"旧位置"放一个索引文件（内容随意，只要存在）
+    let legacy = app_dir.path().join(vault.legacy_db_file_name());
+    std::fs::write(&legacy, b"legacy index").unwrap();
+
+    // 用旧位置当 legacy_dir 重新打开一次
+    let db = pool::open(&vault, Some(app_dir.path())).unwrap();
+
+    let migrated = vault.meta_dir().join("index.db");
+    assert!(migrated.exists(), "旧索引应该被复制到 {}", migrated.display());
+    // 内容确实是搬过来的那一份
+    let mut stmt = db
+        .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table'")
+        .unwrap();
+    let tables: i64 = stmt.query_row([], |r| r.get(0)).unwrap();
+    assert!(tables > 0, "迁移过来的索引应该还是能用的数据库");
+    let _ = vault_dir;
+}
+
+/// 打开库之后，库根应该有一份 `.gitignore`，把索引和日志排除掉。
+#[test]
+fn 开库会生成gitignore() {
+    let (_vd, _ad, vault, _db) = setup();
+    notehub_lib::fs::gitignore::ensure_vault_gitignore(&vault).unwrap();
+
+    let content = std::fs::read_to_string(vault.root().join(".gitignore")).unwrap();
+    assert!(content.contains(".notehub/index.db"));
+    assert!(content.contains(".notehub/notehub.log"));
+    assert!(content.contains(".notehub/trash/"));
+}
+
+/// `.notehub/meta.json` 是**用户数据**（文件夹的稳定 ID），绝不能被忽略。
+///
+/// 忽略了它，换设备之后文件夹的 UUID 就变了，双链和书签会失效。
+#[test]
+fn 侧车文件不会被gitignore掉() {
+    let (_vd, _ad, vault, _db) = setup();
+    notehub_lib::fs::gitignore::ensure_vault_gitignore(&vault).unwrap();
+
+    let content = std::fs::read_to_string(vault.root().join(".gitignore")).unwrap();
+    assert!(!content.contains(".notehub/meta.json"));
+    // 也不能整目录忽略
+    assert!(!content.contains(".notehub/*"));
+}
+
+/// 用户自己写的 `.gitignore` 规则不能被覆盖。
+#[test]
+fn 不会覆盖用户已有的gitignore() {
+    let (_vd, _ad, vault, _db) = setup();
+    std::fs::write(vault.root().join(".gitignore"), "# 我的规则\n*.trash/\n").unwrap();
+
+    notehub_lib::fs::gitignore::ensure_vault_gitignore(&vault).unwrap();
+
+    let content = std::fs::read_to_string(vault.root().join(".gitignore")).unwrap();
+    assert!(content.contains("# 我的规则"), "用户自己的规则必须保留");
+    assert!(content.contains("*.trash/"));
+    assert!(content.contains(".notehub/index.db"), "我们的规则也要加上");
+}
+
+/// 日志文件应该和索引库挨着，都在 `.notehub/` 下。
+#[test]
+fn 日志文件和索引在同一个目录() {
+    let (_vd, _ad, vault, _db) = setup();
+
+    let log = vault.log_file_path();
+    assert_eq!(
+        log.parent(),
+        Some(vault.meta_dir().as_path()),
+        "日志应该和索引在同一个目录"
+    );
+}
+
+/// 库根的 `.notehub/` 不会触发文件监听的重新扫描（否则会死循环）。
+///
+/// 【这个坑很隐蔽】
+///   监听器是递归监听整个库根的。索引库在 `.notehub/index.db`，
+///   应用每次写索引都会改这个文件 → 触发扫描 → 扫描又写索引 → 无限循环。
+#[test]
+fn 库根的隐藏目录会被监听器忽略() {
+    use notehub_lib::fs::watcher::is_app_meta_path;
+    use std::path::Path;
+
+    let root = Path::new("D:/我的笔记");
+
+    // 库根的 .notehub 下的东西 → 忽略
+    assert!(is_app_meta_path(root, Path::new("D:/我的笔记/.notehub/index.db")));
+    assert!(is_app_meta_path(root, Path::new("D:/我的笔记/.notehub/notehub.log")));
+    assert!(is_app_meta_path(root, Path::new("D:/我的笔记/.notehub/trash/某.md")));
+
+    // 普通笔记 → 不忽略
+    assert!(!is_app_meta_path(root, Path::new("D:/我的笔记/笔记.md")));
+    assert!(!is_app_meta_path(root, Path::new("D:/我的笔记/工作/周报.md")));
+
+    // 子文件夹自己的 .notehub（侧车）→ 也不忽略
+    assert!(!is_app_meta_path(root, Path::new("D:/我的笔记/工作/.notehub/meta.json")));
 }

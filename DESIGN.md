@@ -51,12 +51,40 @@
 
 ### D1 · 存储模型：Markdown 文件是唯一数据源，SQLite 只是派生索引
 
-**决策**：正文、标题、标签、标签以外的自定义字段、笔记 ID，全部存放在 .md 文件里；SQLite 数据库文件放在**操作系统应用数据目录**（不在 Vault 内），只保存可以从 Vault 完整重建的派生数据（全文索引、路径索引、UI 瞬态状态）。
+**决策**：正文、标题、标签、标签以外的自定义字段、笔记 ID，全部存放在 .md 文件里；SQLite 数据库文件放在**笔记库自己的 `.notehub/` 目录里**（`<库根>/.notehub/index.db`），只保存可以从 Vault 完整重建的派生数据（全文索引、路径索引、UI 瞬态状态）。日志文件也放在同一个目录（`<库根>/.notehub/notehub.log`）。
+
+> **⚠️ 本决策在 0.2.1 被推翻过一次。**
+> 原决策是"索引放**操作系统应用数据目录**（`%APPDATA%\com.notehub.desktop\`）"，理由是
+> "不污染用户的 Git 仓库"。后来按实际使用反馈改成**放在笔记库内部**——
+> 系统目录里的文件用户根本找不到，出问题时没法直接打开看。
+> 代价（污染 Git 仓库）用**自动生成 `.gitignore`** 解决，见下面"代价与对策"。
 
 **理由**：
 - 用户可以直接用 Git 管理笔记库，diff 可读、冲突可解；
 - 不锁定：任何编辑器（Obsidian / VSCode / Typora / 纯文本）都能读写同一批文件；
-- 索引可丢弃：SQLite 损坏或换机器，删库重建即可，**笔记不会丢失**（这是本设计最重要的性质）。
+- 索引可丢弃：SQLite 损坏或换机器，删库重建即可，**笔记不会丢失**（这是本设计最重要的性质）；
+- **可排查**：索引和日志都在用户自己看得见的笔记库里，出问题直接打开看，不用去翻系统目录。
+
+**代价与对策（索引进 Vault 之后必须处理的两件事）**：
+
+| 代价 | 对策 |
+| --- | --- |
+| 索引库是**二进制文件**，进了 Git 历史既难看又必然冲突（每台设备的索引都不一样） | 打开库时在库根**自动维护一份 `.gitignore`**，把索引、日志、回收站排除掉 |
+| 应用每写一次索引就改一次 `.notehub/index.db`，而文件监听器是**递归**监听库根的 → **死循环**（写索引 → 触发扫描 → 再写索引 → …） | 监听器显式忽略**库根**的 `.notehub/` 目录（`fs::watcher::is_app_meta_path`） |
+
+**`.notehub/` 里两类文件必须区别对待**：
+
+| 文件 | 性质 | 进 Git 吗 |
+| --- | --- | --- |
+| `index.db` / `-wal` / `-shm` | 索引（派生数据，每台设备不同） | **否** |
+| `notehub.log` | 日志（每台设备不同） | **否** |
+| `trash/` | 回收站（临时垃圾） | **否** |
+| `meta.json` | **用户数据**：文件夹的稳定 UUID、图标、排序 | **是** |
+
+`meta.json` 千万别忽略——它存着文件夹的 UUID（§D2），换设备后 ID 变了，双链和书签会失效。
+
+**应用设置为什么不跟着搬**：设置（回收站保留期等）是**应用级**的，不属于任何一个笔记库——
+换了一个库，"保留 30 天"还是 30 天。它继续留在 `%APPDATA%\com.notehub.desktop\settings.json`。
 
 **被否方案**：
 - *SQLite 作为主存储*：查询强，但笔记脱离应用不可读，违背"不锁定"目标。
@@ -183,14 +211,18 @@ SQLite FTS5 默认分词器 `unicode61` 把连续的 CJK 字符视为**一个 to
 ┌──────────────────────────────▼───────────────────────────────────────┐
 │  Vault（用户目录，Git 友好）                                          │
 │   我的笔记/                                                            │
+│     ├─ .gitignore                 ← 应用自动维护：排除索引/日志/回收站    │
 │     ├─ 工作/                ← 普通文件夹                                │
 │     │   ├─ 周报.md          ← 普通 Markdown 文件                      │
 │     │   └─ .notehub/meta.json  ← 侧车：文件夹 ID/图标/排序            │
-│     └─ 读书笔记/                                                          │
+│     ├─ 读书笔记/                                                          │
+│     └─ .notehub/               ← 应用自己的地盘（D1）                  │
+│         ├─ index.db            ← SQLite 索引（可随时删了重建）         │
+│         ├─ notehub.log         ← 应用日志（控制台 + 文件双写）         │
+│         └─ trash/              ← 回收站（D6）                          │
 │                                                                       │
-│  应用数据目录（%APPDATA%/com.notehub/，不污染 Vault）                 │
-│   ├─ notehub-<vault_hash>.db   ← SQLite 索引（可随时删了重建）        │
-│   └─ settings.json             ← 最近打开、窗口状态、UI 偏好          │
+│  应用数据目录（%APPDATA%/com.notehub.desktop/）                        │
+│   └─ settings.json             ← 应用级设置（回收站保留期等）          │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -336,20 +368,43 @@ custom_field: 任意值                         # 用户自定义字段，应用
 
 ```
 <vault>/
+├─ .gitignore                   自动维护：把索引/日志/回收站排除出版本库
 ├─ 工作/                          普通文件夹
 │   ├─ 周报.md
 │   └─ .notehub/
 │      └─ meta.json               侧车：{"id":"...","icon":null,"order":3}
 ├─ 读书笔记/
 │   └─ 《Rust 程序设计》.md
-└─ .notehub/
-   ├─ meta.json                  库根侧车（库级设置，如顶层排序）
-   └─ trash/                     回收站（D6）
+└─ .notehub/                      库级：应用自己的地盘
+   ├─ meta.json                  库根侧车（库级设置，如顶层排序）——用户数据，要提交
+   ├─ index.db                   索引数据库 ——派生数据，不提交
+   ├─ index.db-wal               SQLite 预写日志 ——不提交
+   ├─ index.db-shm               SQLite 共享内存 ——不提交
+   ├─ notehub.log                应用日志 ——不提交
+   └─ trash/                     回收站（D6）——不提交
       └─ 0193f2c1....md
 ```
 
+**库根 `.notehub/` 里两类文件的区别**（D1 展开）：
+
+| 文件 | 性质 | 进 Git 吗 |
+| --- | --- | --- |
+| `index.db` / `-wal` / `-shm` | 索引（派生数据，每台设备不同） | **否** |
+| `notehub.log` | 日志（每台设备不同） | **否** |
+| `trash/` | 回收站（临时垃圾） | **否** |
+| `meta.json` | **用户数据**（文件夹的稳定 UUID、图标、排序） | **是** |
+
+应用打开库时会**自动在库根维护一份 `.gitignore`**（`fs::gitignore`），把这三类排除掉。
+规则用标记行框起来，只替换自己那一段，**绝不覆盖用户已有的 `.gitignore` 规则**。
+
 **扫描时跳过的路径**（不进入目录树、不进索引）：
 `.notehub/`、`.git/`、`.obsidian/`、`.trash/`、以 `.` 开头的隐藏项、`node_modules/`、以及所有非 `.md` 文件（图片等附件按原样保留在 Vault 中，但不被当作节点管理）。
+
+> ⚠️ **`.notehub/` 被跳过这件事现在多了一层含义**：
+> 索引库和日志都在这个目录里。如果文件监听器不排除它，
+> 应用每写一次索引就会触发一次重新扫描，形成死循环。
+> 过滤条件见 `fs::watcher::is_app_meta_path`（只排除**库根**这一层，
+> 子文件夹里的 `.notehub/meta.json` 是用户数据，不排除）。
 
 **文件名安全规则**：
 - 标题 → 文件名时，需要清洗：移除 `\ / : * ? " < > |` 等 Windows 非法字符，替换为 `-`；
@@ -1070,9 +1125,9 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
 
 | 层级 | 工具 | 覆盖内容 | 现状 |
 | --- | --- | --- | --- |
-| Rust 单元测试 | `cargo test` | front-matter 解析/序列化往返、未知字段保留、文件名清洗、**FTS MATCH 串转义**、**CJK 分词展开**、路径安全（防 `../` 穿越）、**设置文件的读写与容错** | ✅ 37 个 |
+| Rust 单元测试 | `cargo test` | front-matter 解析/序列化往返、未知字段保留、文件名清洗、**FTS MATCH 串转义**、**CJK 分词展开**、路径安全（防 `../` 穿越）、**设置文件的读写与容错**、**`.gitignore` 块的幂等与不覆盖** | ✅ 43 个 |
 | Rust 集成测试 | `cargo test` + `tempfile` | 虚拟 Vault：扫描建索引 → CRUD → 搜索 → 回收站还原 → 重建索引后数据一致 | ✅ 7 个（主线） |
-| Rust 集成测试（外围能力） | 同上 | 双链 / 导入导出 / 书签 / 最近打开 / **设置与回收站保留期**，见 `tests/advanced_features.rs` | ✅ 32 个 |
+| Rust 集成测试（外围能力） | 同上 | 双链 / 导入导出 / 书签 / 最近打开 / **设置与回收站保留期** / **索引库位置与 `.gitignore` 自动维护**，见 `tests/advanced_features.rs` | ✅ 39 个 |
 | 前端单元测试 | `node --test` + Node 类型剥离 | markdown-it 双链插件渲染、`data-src-line` 源码行号、滚动同步的二分查找与视口定位、**代码高亮**、**模糊搜索**、**新建目标规则**，见 `tests/frontend/` | ✅ 31 个 |
 | React 组件测试 | jsdom + Testing Library | 面板交互、双链点击、Toast 行为 | ❌ 未搭建（先不装 jsdom 这一个依赖） |
 | **端到端（真实界面）** | **WebView2 的 CDP 调试端口** | 连进应用自己的 WebView：读真实 DOM、点真实按钮、截真实画面。双链 / 书签 / 导入导出 / 滚动同步 / 状态栏计数 / 命令行启动 / 外部修改冲突 / 大文档性能 / **代码高亮 / 命令面板 / 设置面板** | ✅ 见 [附录 E](#附录-e--界面验收cdp)，23 份脚本 + 4 份场景编排 |
@@ -1108,6 +1163,11 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
     测试夹具里共 17 条）→ 输入关键词能收窄 → 回车真的执行了
     （验的是「切换到预览模式」，执行后主区变成 `.panes--preview`）。
 14. ✅ 设置面板：能打开 → 保留期预设正确高亮 → 点「90 天」后 `settings.json` 里真的变成 90。
+15. ✅ 索引库和日志搬进笔记库：`<库根>/.notehub/index.db` + `notehub.log` 同时出现；
+    库根自动多出一份 `.gitignore`（索引/日志/回收站被排除，`meta.json` **没有**被排除，
+    用户原有的规则也没被覆盖）；**旧版本留在 `%APPDATA%` 的索引被自动搬过来**；
+    外部新建一个 `.md` → 日志里出现**一次**「检测到外部改动，已同步 1 个节点」，
+    进程 CPU 占用正常（不是监听器死循环）。
 
 ---
 
@@ -1162,7 +1222,8 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
 11. ✅ 给笔记加标签 `rust`，按该标签筛选 → 只显示这篇。
 12. ✅ 全文搜索 `笔记软件` → 命中含"笔记软件"的文件（验证 CJK 分词）。
 13. ✅ 全选导出 ZIP → 解压检查目录结构与内容；再导入回另一个 Vault → 笔记都在。
-14. ✅ 关闭应用 → 删掉 `%APPDATA%/com.notehub.desktop/` 下的 .db → 重开应用 → 树自动重建，UUID 被回写进 md 文件。
+14. ✅ 关闭应用 → 删掉 `<库根>/.notehub/index.db` → 重开应用 → 树自动重建，UUID 被回写进 md 文件。
+    （0.2.x 时代的索引在 `%APPDATA%\com.notehub.desktop\notehub-*.db`；0.3.0 起升级时会自动搬过来。）
 15. ✅ 用 VSCode 改一篇已打开的笔记并保存 → 应用提示"文件已被外部修改"，不静默覆盖。
     （已真机验过：编辑器里有未保存改动 + 磁盘被外部改 → 弹出「重新载入 / 保留我的 / 另存为」三选一对话框；
     点「重新载入」后编辑器真的换成磁盘内容、用户打的字消失；点「保留我的」后磁盘被我的版本覆盖、外部那行消失。）
@@ -1170,7 +1231,7 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
 17. ✅ 写一个库里**不存在**的标题 `[[不存在的笔记]]` → 预览显示成"未创建"样式，点击提示"要不要创建"（提示条带「创建」按钮，确认后真的建出文件并打开）。
 18. ✅ 建两篇同名笔记 → 在其中一篇里写 `[[同名]]` → 提示存在歧义（后端返回 `ambiguous = true`）。
 19. ✅ 给一篇笔记加书签 → 用记事本打开该 .md → front-matter 里有 `starred: true`；
-    删掉 `%APPDATA%` 下的 .db 重开应用 → 书签还在（验证 INV-1：用户语义必须落盘）。
+    删掉 `<库根>/.notehub/index.db` 重开应用 → 书签还在（验证 INV-1：用户语义必须落盘）。
 20. ✅ 依次打开 3 篇笔记 → 左栏"最近打开"分区按倒序显示；关掉重开 → 仍然在。
 21. ✅ 把一个**和库里某篇完全相同**的文件拖进来导入 → 库里多出一篇 "xxx (2).md"，
     原来的 `xxx.md` 内容一个字节都没变，两篇笔记的 id 不同。
@@ -1183,6 +1244,11 @@ highlight.js 自带的主题是写死的颜色，不跟着应用的浅色 / 深�
     点「90 天」→ `%APPDATA%/com.notehub.desktop/settings.json` 里真的变成 90。
 26. ✅ 删一篇笔记进回收站 → 把它的时间改成"很久以前" → 开库 → 它被自动清理
     （索引里没有、磁盘上也没有）；还没到期的另一篇不受影响。
+27. ✅ 打开一个库 → `<库根>/.notehub/` 下同时出现 `index.db` 和 `notehub.log`；
+    库根多出一份 `.gitignore`，里面把索引/日志/回收站排除掉、
+    但**没有**排除 `meta.json`；树里不出现任何系统文件；
+    在库里手工新建一个 `.md` → 日志里出现**一次**「检测到外部改动，已同步 1 个节点」
+    （不是循环刷屏，进程 CPU 占用正常）。
 
 ### 14.1 GUI 验收为什么能做到自动化
 
@@ -1209,7 +1275,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 
 | # | 问题 | 当前取值 | 改成别的会牵动什么 |
 | --- | --- | --- | --- |
-| Q1 | 应用名与包名 | `NoteHub` / `com.notehub.desktop` | 改包名会换掉索引数据库的数据目录（`%APPDATA%\com.notehub.desktop\`），用户要重新打开库 |
+| Q1 | 应用名与包名 | `NoteHub` / `com.notehub.desktop` | 改包名会换掉**设置文件**的数据目录（`%APPDATA%\com.notehub.desktop\`）；索引库在笔记库内部，不受影响 |
 | Q2 | 前端框架 | React 19 | 换 Vue 要重写全部 `src/components` 与 `src/store` |
 | Q3 | 回收站保留期 | **30 天**（可改：7 / 30 / 90 天 / 永不）；开库时自动清理过期条目 | 改成"每周定时清理"要在应用常驻时加一个定时任务 |
 | Q4 | 首次扫描是否回写 UUID 到用户文件 | **开**（`ScanOptions::write_back_ids`） | 关掉后外部新建的节点只能用路径标识，重命名会让引用失效 |
@@ -1220,6 +1286,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | Q9 | 导入时目标位置被占用 | 自动加序号（`名字 (2).md`），**绝不覆盖** | 想改成"提示用户改名"需要前端在导入前先做一次冲突预检 |
 | Q10 | 外部修改冲突的默认选项 | **不设默认项**：三选一弹窗（重新载入 / 保留我的（危险色）/ 另存为（主推）），按 Esc 什么都不做 | 想改成"默认高亮重新载入"或"允许静默重载"要改 `ConflictDialog.tsx` 与 `useExternalChangeWatch.ts` |
 | Q11 | 应用设置存在哪 | `%APPDATA%/com.notehub.desktop/settings.json`（独立 JSON，不进索引库） | 放进 SQLite 的 `app_settings` 表也行，但"重建索引"会误伤用户偏好 |
+| Q12 | **索引库与日志放在哪** | **用户自己的笔记库里**：`<库根>/.notehub/index.db` + `<库根>/.notehub/notehub.log`；打开库时自动在库根维护 `.gitignore` 排除它们 | 改回系统应用数据目录（`%APPDATA%\com.notehub.desktop\`）也行，但用户根本找不到、出问题没法直接看；此时 `fs::gitignore` 与 `fs::watcher::is_app_meta_path` 的过滤就可以撤掉了 |
 
 ---
 
@@ -1310,13 +1377,18 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 | 改冲突对话框的选项 / 文案 | `src/components/common/ConflictDialog.tsx` + `src/hooks/useExternalChangeWatch.ts`（判定逻辑） | §5.4 |
 | 改"外部改动怎么算冲突"（静默重载的门槛） | `src/hooks/useExternalChangeWatch.ts` 的三分支判定 | §5.4 |
 | 改"替换编辑器内容"的方式 | `src/store/editorStore.ts` 的 `requestExternalContent` + `src/components/editor/EditorPane.tsx` 的执行 effect | §5.4 |
+| **改索引库 / 日志放哪** | `src-tauri/src/fs/vault.rs` 的 `index_db_path` / `log_file_path` + `src-tauri/src/db/pool.rs` 的 `open` | D1、§4.3、§15 Q12 |
+| **改"哪些文件进 Git、哪些不进"** | `src-tauri/src/fs/gitignore.rs` 的 `IGNORED_ENTRIES` + `build_block` | D1、§4.3 |
+| **改监听器忽略哪些路径** | `src-tauri/src/fs/watcher.rs` 的 `is_app_meta_path` | D1、§5.5 |
+| **改日志写在哪、怎么滚动** | `src-tauri/src/logging.rs`（`attach_to_vault` / `rotate_if_too_big` / `MAX_LOG_BYTES`） | §4.3 |
 | 换掉整个存储方案 | ⚠️ 需要重写 `db/`+`fs/`，先回看 D1 的不变量 | §2 D1 |
 
 ## 附录 D · 理解自测题（不看文档作答）
 
 1. 为什么笔记 ID 要用 UUID 而不是文件路径？如果 ID 用路径，改一次文件名会影响哪些功能？
 2. "只把书签标记存在 SQLite 里"违反哪条不变量？现在的代码是怎么规避的？
-3. 为什么 SQLite 数据库文件要放在 `%APPDATA%` 而不是 Vault 目录里？（提示：两个理由）
+3. SQLite 索引库放在 Vault 里的 `.notehub/` 目录。这样做的好处是什么？
+   代价是什么？代码里怎么解决这个代价？（提示：两个方向各想一想）
 4. 邻接表下，把文件夹 A 移动到它的子文件夹 B 里面，会造成什么问题？代码里怎么拦？
 5. SQLite FTS5 的 `unicode61` 分词器对中文"笔记软件"会产生几个 token？为什么搜"笔记"搜不到？
 6. 应用保存文件 → 触发文件监听 → 又触发索引更新，这个循环靠哪三重机制收敛？
@@ -1342,6 +1414,12 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
 24. 回收站过期条目的自动清理，触发点为什么是"打开笔记库"这个时刻？
 25. `purge_expired_trash` 的返回计数为什么按 `expired.len()` 算，而不是累加每条 `DELETE` 的影响行数？
 26. 修改设置时为什么"先落盘、再改内存"？反过来会怎样？
+27. 索引库放进了笔记库的 `.notehub/` 目录，这给**文件监听器**带来了什么新风险？
+    代码里怎么挡住的？
+28. `.notehub/` 里既有 `index.db`（不要进 Git）又有 `meta.json`（要进 Git），
+    自动生成 `.gitignore` 时怎么区分？为什么要用标记行框起来？
+29. 升级时旧版本留在 `%APPDATA%` 的索引还在，新版本为什么不用它？
+    搬过来的时候为什么连 `-wal` / `-shm` 也要一起搬？
 
 <details>
 <summary>参考答案（点击展开）</summary>
@@ -1351,7 +1429,15 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
    现在的代码里：笔记的书签写进 front-matter 的 `starred: true`，
    文件夹的书签写进侧车文件 `.notehub/meta.json` 的 `"starred": true`；
    扫描器重建索引时会从这两个地方**读回来**（`fs/parser.rs` 的 `get_bool` 兼容布尔与字符串两种写法）。
-3. 理由一：避免二进制文件污染用户目录，Git diff 干净、可提交；理由二：索引是派生产物，不应该被用户同步/提交（换设备时应重新生成而不是合并两台机器的索引）。
+3. **好处**：用户在自己的笔记库里就能找到索引和日志，一眼就能看到，不用去翻系统目录；
+   出问题时可以直接打开看、可以直接删（索引是派生数据，删了会自动重建）。
+   **代价**：索引是二进制文件，每台设备的内容都不一样，进了 Git 必然冲突；
+   而且应用每写一次索引就改一次 `.notehub/index.db`，
+   监听器是递归监听库根的 → 会形成"写索引 → 触发扫描 → 再写索引"的死循环。
+   **解决**：
+   - 打开库时在库根**自动维护一份 `.gitignore`**，把索引/日志/回收站排除掉
+     （但 `meta.json` 是用户数据，不能排除）；
+   - 监听器显式忽略**库根**的 `.notehub/` 目录（`fs::watcher::is_app_meta_path`）。
 4. 会形成环（parent 链自指），导致树遍历死循环 / 祖先回溯无限循环。拦截方法：沿 parent 链从目标父节点向上回溯，若遇到自身 uid 则返回 `CycleDetected` 错误。
 5. 1 个 token。unicode61 把连续 CJK 当成一个词，所以"笔记"是另一个 token，匹配不上。对策：索引侧存「单字 + 双字」，查询侧只用双字短语。
 6. ① 内容哈希幂等（hash 相同直接跳过）；② 自写登记簿（自己写的文件事件被消费掉）；③ 全局写锁串行化（改文件+改索引同一临界区）。
@@ -1422,6 +1508,25 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
     界面上显示的是"新值"，磁盘上还是"旧值"，用户重启应用发现设置又变回去了，
     **而应用从来没告诉过他保存失败**。
     先落盘再改内存：写失败就直接返回错误，内存一动不动，界面和磁盘始终一致。
+27. **风险是死循环**。监听器是**递归**监听整个库根的，而应用每次写索引
+    （SQLite 改 `index.db`）都会产生一个文件事件 → 触发重新扫描 →
+    扫描又写索引 → 又产生事件……无限循环，CPU 100%、日志刷屏、界面卡死。
+    挡法：监听器收到事件时先判断路径是不是落在**库根的 `.notehub/`** 下，
+    是就直接跳过（`fs::watcher::is_app_meta_path`）。
+    注意只排除**库根**这一层——子文件夹里的 `.notehub/meta.json` 是用户数据。
+28. **靠"性质"区分，不靠文件名**：`meta.json` 存的是文件夹的稳定 UUID（§D2），
+    换设备后如果 ID 变了，双链和书签就失效，所以它**必须**跟着笔记进 Git；
+    `index.db` / `notehub.log` / `trash/` 则是每台设备各自的状态，进 Git 必然冲突。
+    用**标记行**（`# >>> NoteHub 自动维护 >>>` … `# <<< NoteHub 自动维护 <<<`）框起来，
+    是为了只替换自己那一段：用户已有的 `.gitignore` 规则一行都不能动。
+    用标记行还有个好处——重复执行时能整段替换，保证规则清单是最新的。
+29. **新位置一开始是空的**，而旧索引里存着这台设备的状态（比如"最近打开"历史）。
+    不用它的话，用户升级后第一次开库要重建整个索引（大库要等好几秒），
+    而且那些状态会丢。所以开库时把旧文件**复制**到新位置（复制不是移动——
+    万一用户回退旧版本还能用；而且复制失败了顶多重建索引，笔记不会丢）。
+    连 `-wal` / `-shm` 一起搬，是因为 SQLite 用 WAL 模式：
+    最近写入的数据可能还留在预写日志文件里，真正的数据页才在 `.db` 里，
+    只搬 `.db` 会丢掉最后几次写入。
 
 </details>
 
@@ -1490,6 +1595,7 @@ node scripts/cdp.mjs eval-file test.mjs   # 执行一段 JS
 | `check-19b-open-settings.mjs` | 顶栏「设置」按钮 → 面板真的出现 |
 | `check-19c-pick-retention.mjs` | 点「90 天」→ 高亮切过去 + 提示条「设置已保存」 |
 | `check-19d-restore-and-purge.mjs` | 恢复 30 天 + 点「立即清理过期条目」→ 走通前端→后端→磁盘整条链路 |
+| `check-20-index-in-vault.mjs` | 索引搬进笔记库后：树里没有系统文件、状态栏计数正常、外部新建的笔记已同步 |
 | `run-conflict-scenario.ps1` | **冲突场景的端到端编排**（造场景 → 断言 → 截图），`-Action reload\|keepmine` |
 | `run-native-dialog-scenario.ps1` | **原生文件对话框的端到端编排**（叫出对话框 → 填路径 → 确认 → 验产物），`-Mode export\|import` |
 | `run-new-features-scenario.ps1` | **三个新功能的端到端编排**（代码高亮 → 命令面板 → 设置面板），`pwsh scripts/run-new-features-scenario.ps1` |
@@ -1558,6 +1664,20 @@ CDP 点不到。这条缺口是这样补上的：
     每段自己读自己的输出——宁可多跑两次，也不要"看起来跑完了"其实没跑。
 15. **应用运行时日志文件被占用**：`gui-run.log` 正在被进程写，`rm` 会失败。
     先 `Stop-Process` 掉应用再删。
+16. **在持有互斥锁的时候调用 `tracing::` 宏 = 自锁死锁**：
+    日志 writer 内部要拿锁取文件句柄，如果调用方攥着同一把锁又打日志，
+    同线程重入不可重入的 `parking_lot::Mutex` → **进程整个卡住**，
+    而且**没有任何报错**（stderr 只多打了一行，之后再无输出）。
+    正确写法：设置好句柄后**立刻 `drop(guard)`**，再打日志。
+17. **`cargo build --release` 出来的 exe 是 dev 模式**：
+    它会去连 `tauri.conf.json` 里的 `devUrl`（`http://localhost:1420`），
+    没起 dev 服务器就白屏"无法访问此页面"，CDP 验收直接扑街。
+    **GUI 验收必须用 `pnpm tauri build` 的产物**（tauri-cli 会把
+    `frontendDist` 正确编进去）。
+18. **改了 `tauri.conf.json` 之后，旧的 `msedgewebview2.exe` 进程会赖着不走**：
+    CDP 端口是 WebView2 实例共享的，残留的旧标签页会把
+    `cdp.mjs targets` 指向一个早就白屏的旧页面。
+    验收前先 `Stop-Process` 掉所有 `msedgewebview2` 再启动应用。
 
 ---
 

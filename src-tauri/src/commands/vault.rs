@@ -15,10 +15,11 @@ use crate::state::AppState;
 
 /// 打开（或创建）一个笔记库，并建立索引。
 ///
-/// 【初学者先看这里】这个命令做了三件事：
+/// 【初学者先看这里】这个命令做了四件事：
 /// 1. 打开目录、创建 `.notehub` 元数据目录；
-/// 2. 打开索引数据库（在系统应用数据目录，不在用户目录里）；
-/// 3. 扫描整个笔记库，把磁盘上的文件同步进索引。
+/// 2. 打开索引数据库（放在**库自己的** `.notehub/index.db`）；
+/// 3. 扫描整个笔记库，把磁盘上的文件同步进索引；
+/// 4. 接上日志文件 + 在库根维护一份 `.gitignore`。
 ///
 /// 第 3 步可能要扫几千个文件，所以放到**后台线程**里做，
 /// 不然界面会卡住。
@@ -45,12 +46,12 @@ pub async fn open_vault_impl(
     let root = PathBuf::from(path);
     let vault = Vault::open(&root)?;
 
-    // 索引数据库放在系统应用数据目录，而不是用户的笔记库里
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| crate::error::AppError::unknown(format!("无法定位应用数据目录：{e}")))?;
-    let db = pool::open(&app_data_dir, &vault)?;
+    // 索引数据库放在**用户自己的笔记库里**：`<库根>/.notehub/index.db`。
+    //
+    // `legacy_dir` 是旧版本（0.2.x 之前）放索引的位置。
+    // 如果那边有旧索引，就复制过来——用户不用等重建、也不会丢"最近打开"的历史。
+    let legacy_dir = app.path().app_data_dir().ok();
+    let db = pool::open(&vault, legacy_dir.as_deref())?;
 
     let opts = ScanOptions::default();
     let started = std::time::Instant::now();
@@ -65,6 +66,31 @@ pub async fn open_vault_impl(
         .await
         .map_err(|e| crate::error::AppError::unknown(format!("扫描任务失败：{e}")))?;
     report?;
+
+    // 日志改写进这个库：`<库根>/.notehub/notehub.log`。
+    //
+    // 【为什么放在开库之后】
+    //   启动时还不知道用户要打开哪个库。接上之后，日志和索引就在同一个目录，
+    //   用户排查问题时只需要看一个文件夹。
+    //
+    //   失败**不能**影响开库：日志只是辅助功能，没有它应用照样能用。
+    //
+    // 【注意顺序】必须在把 vault 移进全局状态**之前**做——
+    // 移进去之后 `vault` 就被 move 走了，这里再用就得 clone。
+    if let Err(e) = crate::logging::attach_to_vault(&vault) {
+        tracing::warn!("打开日志文件失败：{e}");
+    }
+
+    // 在库根维护一份 `.gitignore`，把索引库、日志、回收站排除出版本库。
+    //
+    // 【为什么必须做】
+    //   索引数据库是二进制文件，每台设备的内容都不一样，
+    //   进了 Git 历史既难看又必然冲突。所以开库时顺手排除掉。
+    //
+    //   同样失败不影响开库：用户没开 Git 的话，这个文件根本用不上。
+    if let Err(e) = crate::fs::gitignore::ensure_vault_gitignore(&vault) {
+        tracing::warn!("生成 .gitignore 失败：{e}");
+    }
 
     // 注意：这里**不能**持有锁跨 await，所以先加锁写入状态、再立刻释放
     {

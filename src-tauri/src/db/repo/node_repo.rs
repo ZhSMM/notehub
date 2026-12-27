@@ -419,9 +419,12 @@ mod tests {
     /// 建一棵 A > B > C 的树。
     fn fixture() -> (tempfile::TempDir, tempfile::TempDir, Connection, Vault) {
         let vault_dir = tempfile::tempdir().unwrap();
+            // `app_dir` 现在模拟的是**旧版本**放索引的位置（%APPDATA%\com.notehub.desktop\）。
+    // 索引已经搬进笔记库了，但升级时需要从这里把旧索引搬过去，
+    // 所以这个临时目录留下来当"旧位置"的替身。
         let app_dir = tempfile::tempdir().unwrap();
         let vault = Vault::open(vault_dir.path()).unwrap();
-        let db = crate::db::pool::open(app_dir.path(), &vault).unwrap();
+        let db = crate::db::pool::open(&vault, None).unwrap();
 
         let mut parent: Option<String> = None;
         for (name, kind) in [("A", NodeKind::Folder), ("B", NodeKind::Folder), ("C", NodeKind::Note)] {

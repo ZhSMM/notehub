@@ -27,6 +27,12 @@ pub struct Vault {
 /// 库内隐藏元数据目录名。它不会出现在目录树里，但用户能在文件管理器里看到。
 pub const META_DIR: &str = ".notehub";
 
+/// 索引数据库的文件名（放在库内的 `.notehub/` 目录）。
+pub const INDEX_DB_NAME: &str = "index.db";
+
+/// 日志文件名（放在库内的 `.notehub/` 目录，和索引库挨着）。
+pub const LOG_FILE_NAME: &str = "notehub.log";
+
 impl Vault {
     /// 打开（必要时创建）一个笔记库。
     ///
@@ -62,6 +68,27 @@ impl Vault {
     /// 回收站目录。删除的文件被"移动"到这里而不是真删，这样还能还原。
     pub fn trash_dir(&self) -> PathBuf {
         self.meta_dir().join("trash")
+    }
+
+    /// 索引数据库的完整路径：`<库根>/.notehub/index.db`。
+    ///
+    /// 【为什么索引放在库里面】
+    ///   索引是**派生数据**（删了能从 Markdown 重建），但它是应用的一部分，
+    ///   放在用户一眼就能看到的地方（自己的笔记库旁边）比藏在系统目录里好排查。
+    ///   为了不让它污染 Git 仓库，应用会在库根自动维护一份 `.gitignore`，
+    ///   把索引、日志、回收站排除掉——**只排除这些"每台设备都不一样"的东西**，
+    ///   `.notehub/meta.json`（文件夹的稳定 ID）是用户数据，会照常提交。
+    pub fn index_db_path(&self) -> PathBuf {
+        self.meta_dir().join(INDEX_DB_NAME)
+    }
+
+    /// 日志文件路径：`<库根>/.notehub/notehub.log`。
+    ///
+    /// 【为什么日志和索引放在一起】
+    ///   出问题时用户只需要看一个目录：索引说明"应用记住了什么"，
+    ///   日志说明"应用刚才干了什么"。两个挨在一起，不用到处找。
+    pub fn log_file_path(&self) -> PathBuf {
+        self.meta_dir().join(LOG_FILE_NAME)
     }
 
     /// 把库内相对路径拼成绝对路径，并做安全检查。
@@ -145,12 +172,16 @@ impl Vault {
             .join("/"))
     }
 
-    /// 计算某个库对应的索引数据库文件名。
+    /// 计算**旧版本**用过的索引数据库文件名。
     ///
-    /// 【为什么索引不放库里】见 DESIGN.md §D1：索引是派生数据，
-    /// 放进库目录会污染用户的 Git 仓库，而且不同设备的索引不应该互相合并。
-    /// 用库路径的哈希做文件名，同一个库永远对应同一个索引文件。
-    pub fn db_file_name(&self) -> String {
+    /// 【为什么还需要它】
+    ///   0.2.x 之前，索引库放在系统应用数据目录，文件名是"库路径的哈希"：
+    ///   `notehub-<hex>.db`。升级之后索引改放在库内（`<库根>/.notehub/index.db`），
+    ///   这个函数只用来**找到并搬走旧文件**，避免用户升级后要重建一次索引、
+    ///   丢掉"最近打开"的历史记录。
+    ///
+    ///   用库路径的哈希做文件名，同一个库永远对应同一个索引文件。
+    pub fn legacy_db_file_name(&self) -> String {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         // Windows 上路径大小写不敏感，做规范化后再哈希，避免同一个库算出两个文件名

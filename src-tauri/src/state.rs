@@ -27,7 +27,12 @@ pub struct AppStateInner {
     pub vault: Option<Vault>,
     /// 当前库的索引数据库。
     pub db: Option<Connection>,
-    /// 系统应用数据目录（索引数据库和设置文件都放这儿）。
+    /// 系统应用数据目录（**只**放应用级设置文件 `settings.json`）。
+    ///
+    /// 注意：索引数据库和日志**不在这里**——它们在用户自己的笔记库里
+    /// （`<库根>/.notehub/`），见 `fs::vault::Vault::index_db_path`。
+    /// 设置之所以留在这儿，是因为它是**应用级**的（不属于任何一个笔记库），
+    /// 而索引和日志是**库级**的（每个库各一份）。
     ///
     /// 为什么是 Option：AppState 是在 Tauri 的 builder 链里创建的，
     /// 那时候还拿不到 app handle，得等 setup 阶段才知道这个路径。

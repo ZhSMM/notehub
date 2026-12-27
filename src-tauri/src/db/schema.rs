@@ -100,8 +100,10 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 
 -- ===== 最近打开 =====
--- 属于"应用状态"而不是"笔记内容"，所以放在索引库（%APPDATA%）里，
--- 不进 Vault、不进 Git —— 它跟着**这台机器的这个用户**，而不是跟着笔记走。
+-- 属于"应用状态"而不是"笔记内容"，所以放在索引库里（索引库本身在
+-- <库根>/.notehub/index.db，随库走、但被 .gitignore 排除）。
+-- 它跟着**这个库的这份索引**走，而不是跟着笔记走：
+-- 每台设备各自维护自己的"最近打开"，不参与版本库的合并。
 CREATE TABLE IF NOT EXISTS recent_notes (
     uid       TEXT PRIMARY KEY REFERENCES nodes(uid) ON DELETE CASCADE,
     opened_at INTEGER NOT NULL

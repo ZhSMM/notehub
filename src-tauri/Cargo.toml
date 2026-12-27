@@ -1,6 +1,6 @@
 [package]
 name = "notehub"
-version = "0.2.0"
+version = "0.3.0"
 description = "基于 Markdown 的本地笔记软件"
 authors = ["NoteHub"]
 edition = "2021"

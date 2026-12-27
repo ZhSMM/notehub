@@ -12,6 +12,7 @@ pub mod db;
 pub mod error;
 pub mod events;
 pub mod fs;
+pub mod logging;
 pub mod models;
 pub mod services;
 pub mod settings;
@@ -20,13 +21,15 @@ pub mod text;
 
 /// 启动应用。
 pub fn run() {
-    // 日志初始化。RUST_LOG=info cargo tauri dev 可以看到更详细的输出
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("RUST_LOG")
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    // 日志初始化。
+    //
+    // 【为什么不用 tracing_subscriber::fmt() 的默认写法】
+    // 默认写法只输出到控制台，打包成 exe 之后用户根本看不到。
+    // `logging::init()` 装的是一个"控制台 + 文件"双写的订阅者，
+    // 文件那一头要等打开笔记库之后才接上（那时候才知道该写哪个库）。
+    //
+    // RUST_LOG=info cargo tauri dev 可以看到更详细的输出
+    logging::init();
 
     tauri::Builder::default()
         // 原生目录选择对话框（前端用它挑笔记库）
@@ -38,14 +41,17 @@ pub fn run() {
         .setup(|app| {
             tracing::info!("NoteHub 启动完成");
 
-            // 应用数据目录（索引数据库和设置文件都放这儿）。
+            // 应用数据目录（**只**放应用级设置文件 settings.json）。
             //
-            // 【为什么在这里才设置】
+            // 【为什么这里才设置】
             //   AppState 是在 builder 链里创建的，那时候还没有 app handle，
             //   拿不到"应用数据目录"这个路径。setup 阶段才有。
             //
             //   设置在这里就读进来，是为了让**没打开任何库**的时候，
             //   设置面板也能显示正确的值。
+            //
+            //   注意：索引数据库和日志**不在这里**，它们在用户自己的笔记库里
+            //   （`<库根>/.notehub/`），见 `fs::vault::Vault::index_db_path`。
             if let Ok(dir) = app.path().app_data_dir() {
                 let state = app.state::<state::AppState>();
                 state.set_app_data_dir(dir);

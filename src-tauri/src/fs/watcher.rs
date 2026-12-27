@@ -13,7 +13,7 @@
 //! 因为文件系统里的变化可能很复杂：用户可能重命名了文件夹、删除了整棵目录、
 //! 移动了文件。重新扫描虽然"笨"，但绝对不会漏。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -22,7 +22,27 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::events::{TREE_CHANGED, TreeChanged};
 use crate::fs::scanner::{self, ScanOptions};
+use crate::fs::vault::META_DIR;
 use crate::state::AppState;
+
+/// 判断一个路径是不是"应用自己的地盘"（**库根**下的 `.notehub/`）。
+///
+/// 【为什么必须有这个函数】
+///   监听器是**递归**监听整个库根的。索引数据库（`<库根>/.notehub/index.db`）
+///   现在就在库里面，而应用每次写索引都会改这个文件——
+///   如果不过滤，就会形成死循环：
+///   **写索引 → 触发文件事件 → 重新扫描 → 再写索引 → 再触发事件……**
+///   表现是 CPU 100% 占用、日志刷屏、界面卡死。
+///
+///   所以这里显式排除"库根下的 `.notehub/`"。
+///
+/// 【注意只排除库根这一层】
+///   子文件夹里也有 `.notehub/meta.json`（侧车文件，存文件夹的 UUID），
+///   那是**用户数据**，不该被忽略。所以判断条件是
+///   "路径以 `<库根>/.notehub` 开头"，而不是"路径里含有 `.notehub`"。
+pub fn is_app_meta_path(root: &Path, path: &Path) -> bool {
+    path.starts_with(root.join(META_DIR))
+}
 
 /// 启动监听线程。
 ///
@@ -31,6 +51,11 @@ use crate::state::AppState;
 /// 塞进 async 运行时会让一个 worker 线程永远占着。
 /// 用普通线程更合适。
 pub fn spawn(app: AppHandle, root: PathBuf) {
+    // 库根的 `.notehub/` 目录是"应用自己的地盘"：
+    // 索引数据库（index.db）、日志（notehub.log）、回收站（trash/）都在里面。
+    // 不忽略它就会形成"写索引 → 触发扫描 → 再写索引"的死循环。
+    let root_meta_dir = root.join(META_DIR);
+
     std::thread::spawn(move || {
         let (tx, rx) = mpsc::channel();
 
@@ -55,6 +80,11 @@ pub fn spawn(app: AppHandle, root: PathBuf) {
                 Ok(event) => {
                     // "访问"事件（读文件）不用管，只关心内容变化
                     if matches!(event.kind, EventKind::Access(_)) {
+                        continue;
+                    }
+                    // 应用自己的地盘（库根的 .notehub/：索引库、日志、回收站）不关心。
+                    // 不加这一句就会形成"写索引 → 触发扫描 → 再写索引"的死循环。
+                    if event.paths.iter().any(|p| p.starts_with(&root_meta_dir)) {
                         continue;
                     }
                 }
