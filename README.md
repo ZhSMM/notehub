@@ -15,10 +15,10 @@
 
 ### 直接安装使用
 
-下载 [Releases 里的安装包](https://github.com/ZhSMM/notehub/releases/tag/v0.1.0)：
+下载 [Releases 里的安装包](https://github.com/ZhSMM/notehub/releases/tag/v0.2.0)：
 
 ```
-NoteHub_0.1.0_x64-setup.exe     ← NSIS 安装包，2.63 MiB，Windows x64
+NoteHub_0.2.0_x64-setup.exe     ← NSIS 安装包，2.63 MiB，Windows x64
 ```
 
 双击安装 → 桌面出现 "NoteHub" 图标 → 启动后点"打开笔记库"选一个目录即可。
@@ -48,7 +48,7 @@ pnpm tauri build
 > 再用 NSIS 生成安装包。实测 Rust release 编译约 2 分半钟。
 > NSIS 工具链首次使用会从 GitHub 下载（约 20MB）到 `%LOCALAPPDATA%\tauri\NSIS`；
 > 如果网络不通，它会复用已缓存的版本。
-> 产物是 2.63 MiB 的 `NoteHub_0.1.0_x64-setup.exe`，
+> 产物是 2.63 MiB 的 `NoteHub_0.2.0_x64-setup.exe`，
 > 想放上去给别人下载的话，可以用 `gh release create` 挂成 Release。
 
 ### 直接打开某个笔记库
@@ -195,8 +195,8 @@ notehub/
 | 前端测试 | 31 个全绿（`pnpm test:frontend`） |
 | 前端类型检查 | `tsc --noEmit` 零错误 |
 | 前端构建 | `vite build` 通过（1699 模块，3.23s） |
-| Rust release 编译 | 1 分 40 秒 |
-| NSIS 安装包 | `NoteHub_0.1.0_x64-setup.exe`，2.63 MiB |
+| Rust release 编译 | 1 分 45 秒 |
+| NSIS 安装包 | `NoteHub_0.2.0_x64-setup.exe`，2.63 MiB |
 | 冷启动扫描（3 篇示例笔记） | 4 ms |
 | 索引重建（删掉 .db 后重开） | 自动重建，UUID 保持不变 |
 | 外部改动实时同步 | 运行中新建 .md → 日志 `检测到外部改动，已同步 1 个节点` → UUID v7 自动回写进 front-matter |
@@ -257,7 +257,7 @@ pwsh scripts/run-native-dialog-scenario.ps1 -Mode import   # 导入：打开框 
 | 状态栏计数 | 6 节点/5 笔记 → 7 节点/6 笔记，**自动刷新** |
 | 命令行启动 | `notehub.exe <库路径>` 直接进主界面（不进欢迎页） |
 | **代码高亮** | 代码块出现 `hljs-keyword` / `hljs-title` / `hljs-string` / `hljs-variable` / `hljs-built_in` 等 token；没标语言的不着色；**代码块仍带 `data-src-line`** |
-| **命令面板 Ctrl+K** | 面板打开 → 17 条命令、输入框自动聚焦、底部有快捷键提示；输入「视图」收窄到 1 条；输入「预览」回车 → **主区真的变成预览模式**（`.panes--preview`） |
+| **命令面板 Ctrl+K** | 面板打开 → 17 条命令（15 条固定 + 每个标签一条筛选）、输入框自动聚焦、底部有快捷键提示；输入「视图」收窄到 1 条；输入「预览」回车 → **主区真的变成预览模式**（`.panes--preview`） |
 | **设置面板** | 顶栏「设置」→ 面板出现 → 保留期 4 个预设（7 / 30 / 90 / 永不）且当前值高亮 → 点「90 天」→ `%APPDATA%/com.notehub.desktop/settings.json` 真的变成 90 → 点「立即清理过期条目」→ 提示「没有超过保留期的条目」（前端→后端→磁盘整条链路通） |
 
 ### 这一轮 GUI 验收抓出来的问题
@@ -349,6 +349,13 @@ pnpm test:frontend
 | 加一个新功能，该动哪几个文件 | [DESIGN.md 附录 C · 改动对照表](./DESIGN.md) |
 | 检验自己是不是真读懂了 | [DESIGN.md 附录 D · 理解自测题](./DESIGN.md)（26 题，附答案） |
 | 手动走一遍验收流程 | [DESIGN.md §14 · 自测清单](./DESIGN.md)（26 步） |
+
+## 版本历史
+
+| 版本 | 新增 |
+| --- | --- |
+| **0.2.0** | 代码高亮、命令面板 Ctrl+K、回收站保留期自动清理 + 应用设置面板 |
+| 0.1.0 | 树形目录 / 分屏编辑 + 实时预览 / 全文搜索（中文可用）/ 标签 / 回收站 / 双链 `[[标题]]` / 书签 / 最近打开 / 导入导出 / 滚动同步 / 外部修改冲突弹窗 |
 
 ## 已知限制
 
