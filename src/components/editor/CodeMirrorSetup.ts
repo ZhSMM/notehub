@@ -31,6 +31,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { bracketMatching, foldGutter, indentOnInput } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
+import { imageDropExtension } from './imageDrop.ts';
 
 /** 创建编辑器时可以传的配置 */
 export interface CodeMirrorOptions {
@@ -102,6 +103,10 @@ export function createEditorView(options: CodeMirrorOptions): EditorView {
     // ---- 搜索（为将来的"跳转命中处"预留）----
     search({ top: true }),
     highlightSelectionMatches(),
+
+    // ---- 粘贴 / 拖拽图片 ----
+    // 插进来的就是一行 Markdown：![说明](assets/图.png)
+    imageDropExtension(),
 
     // ---- 主题 ----
     noteHubTheme,

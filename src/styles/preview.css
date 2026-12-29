@@ -175,6 +175,83 @@
   max-width: 100%;
 }
 
+/* 笔记里的图片（走 nhasset:// 协议加载的本地图片） */
+.markdown-body img.note-image {
+  display: block;
+  margin: 10px auto;
+  border-radius: 4px;
+  /* 图片还没加载完时留个底色，避免"闪一下" */
+  background: var(--bg-subtle);
+}
+
+/* 图片显示不出来时的提示块 */
+.markdown-body .note-image-broken {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px dashed var(--warning);
+  border-radius: 4px;
+  color: var(--warning);
+  font-size: 0.9em;
+}
+
+/* 公式：KaTeX 生成的 .katex 容器本身是 inline 的，行内公式不该撑开行高 */
+.markdown-body .math-inline .katex {
+  font-size: 1em;
+}
+
+/* 独立成块的公式：居中，上下留白 */
+.markdown-body .math-block {
+  margin: 14px 0;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.markdown-body .math-block .katex-display {
+  margin: 0;
+}
+
+/* 公式写错了（KaTeX 渲染失败） */
+.markdown-body .math-error {
+  color: var(--warning);
+  background: var(--bg-subtle);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+/* Mermaid 图表 */
+.markdown-body .mermaid-block {
+  margin: 14px 0;
+  text-align: center;
+  overflow-x: auto;
+}
+
+.markdown-body .mermaid-block svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.markdown-body .mermaid-block__loading {
+  color: var(--fg-muted);
+  font-size: 0.9em;
+  padding: 10px 0;
+}
+
+.markdown-body .mermaid-block__error {
+  color: var(--warning);
+  text-align: left;
+  font-size: 0.9em;
+  margin-bottom: 6px;
+}
+
+/* 图表渲染失败时把源码显示出来，让用户能改 */
+.markdown-body .mermaid-block__source {
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 0.85em;
+}
+
 /* 任务列表（markdown-it-task-lists 生成的结构） */
 .markdown-body .contains-task-list {
   list-style: none;

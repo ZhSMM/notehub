@@ -1,6 +1,6 @@
 [package]
 name = "notehub"
-version = "0.4.0"
+version = "0.5.0"
 description = "基于 Markdown 的本地笔记软件"
 authors = ["NoteHub"]
 edition = "2021"
@@ -43,6 +43,9 @@ chrono = "0.4"
 
 # 内容哈希：用于增量索引判定（文件变了没有）
 sha2 = "0.10"
+# base64：把图片字节编码成文本，好穿过 Tauri 的 JSON 命令通道。
+# 这个版本本来就已经在依赖树里（别的 crate 用了它），所以不需要额外下载。
+base64 = "0.23"
 # 目录遍历：扫描笔记库
 walkdir = "2"
 # 文件监听：外部编辑器改动后同步索引

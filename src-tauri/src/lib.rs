@@ -7,6 +7,7 @@
 
 use tauri::Manager;
 
+pub mod asset_protocol;
 pub mod commands;
 pub mod db;
 pub mod error;
@@ -36,6 +37,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // 注册全局状态：所有命令通过 State<AppState> 拿到它
         .manage(state::AppState::new())
+        // 注册自定义协议 `nhasset://`：预览区靠它显示笔记库里的图片
+        // （为什么不用 Tauri 内置的 asset 协议，见 asset_protocol.rs 的文件头注释）
+        .register_uri_scheme_protocol(asset_protocol::SCHEME, move |_ctx, request| {
+            asset_protocol::handle(&request)
+        })
         // 注册所有前端可调用的命令
         .invoke_handler(commands::handler())
         .setup(|app| {

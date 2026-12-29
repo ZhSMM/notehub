@@ -36,6 +36,9 @@ import type { WikilinkLookup } from '../../store/wikilinkStore';
 //   在 Node 里会报 ERR_MODULE_NOT_FOUND）。
 //   tsconfig 开了 allowImportingTsExtensions 才允许这么写（因为本项目 noEmit）。
 import { highlightCode, normalizeLanguage } from './highlight.ts';
+import { installImageRenderer, type ImageContext } from './imageRule.ts';
+import { katexPlugin } from './katexPlugin.ts';
+import { isMermaidLang, renderMermaidPlaceholder } from './mermaidPlugin.ts';
 
 /**
  * 生成标题锚点的 slug。
@@ -208,6 +211,15 @@ function installFenceRenderer(md: MarkdownIt): void {
     const token = tokens[idx];
     const info = token.info ? md.utils.unescapeAll(token.info).trim() : '';
     const lang = normalizeLanguage(info);
+
+    // 【mermaid 要在这里分叉】
+    //   mermaid 图表不能像普通代码块那样高亮——它要渲染成 SVG，
+    //   而且渲染是异步的（见 mermaidPlugin.ts 的说明）。
+    //   所以这里只输出一个"占位 div"，真正的渲染交给异步那一段。
+    if (isMermaidLang(info)) {
+      return renderMermaidPlaceholder(md, token);
+    }
+
     const highlighted = highlightCode(token.content, lang);
 
     // 把 token 上的属性一个个拼出来（跳过 class —— class 我们自己拼，免得出现两个 class）
@@ -234,8 +246,12 @@ function installFenceRenderer(md: MarkdownIt): void {
  *   每个渲染器实例各自独立，测试里可以随便造新的，不用担心互相污染。
  *
  * @param resolve 双链解析器（可传 null 表示不启用双链）
+ * @param getImageContext 取"当前笔记在哪"的函数（图片要按笔记目录解析相对路径）
  */
-export function createMarkdownRenderer(resolve?: WikilinkResolver): MarkdownIt {
+export function createMarkdownRenderer(
+  resolve?: WikilinkResolver,
+  getImageContext?: () => ImageContext,
+): MarkdownIt {
   const md = new MarkdownIt({
     // 关闭原始 HTML：用户文件里的 <script> 之类会被转义，不会被执行
     html: false,
@@ -261,11 +277,19 @@ export function createMarkdownRenderer(resolve?: WikilinkResolver): MarkdownIt {
     md.use((instance) => wikilinkPlugin(instance, resolve));
   }
 
+  // 公式：$...$ / $$...$$
+  md.use(katexPlugin);
+
   // 源码行号：给块级元素加 data-src-line（滚动同步要用）
   md.use(sourceLinePlugin);
 
   // 代码高亮：自己写 fence 规则，保住 data-src-line 的同时给代码上色
   installFenceRenderer(md);
+
+  // 图片：相对路径 → 后端自定义协议的 URL（越界路径会被拒绝并给出提示）
+  if (getImageContext) {
+    installImageRenderer(md, getImageContext);
+  }
 
   return md;
 }

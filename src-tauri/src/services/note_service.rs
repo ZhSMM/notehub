@@ -198,6 +198,7 @@ pub fn read_note(vault: &Vault, db: &Connection, uid: &str) -> AppResult<NoteCon
         title: node.title.clone(),
         tags: node_repo::get_tags(db, uid)?,
         updated_at: node.updated_at,
+        rel_path: node.rel_path.clone(),
     })
 }
 

@@ -8,6 +8,7 @@
 //! **不要**在命令层写 SQL、碰文件、或者做业务判断。
 //! 命令是"薄"的，这样 service 层才能被单元测试直接调用。
 
+pub mod asset;
 pub mod backup;
 pub mod node;
 pub mod search;
@@ -53,6 +54,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         settings::get_settings,
         settings::set_settings,
         settings::purge_expired_trash,
+        asset::save_asset,
     ]
 }
 

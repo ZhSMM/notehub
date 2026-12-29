@@ -33,6 +33,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  AssetDto,
   ExportFormat,
   ImportReport,
   NodeDto,
@@ -499,6 +500,36 @@ export function importFiles(paths: string[], targetUid: string | null): Promise<
  */
 export function saveNoteAs(uid: string, content: string, destPath: string): Promise<string> {
   return call<string>('save_note_as', { uid, content, destPath });
+}
+
+/* ============================================================================
+ *  素材（图片）
+ * ==========================================================================*/
+
+/**
+ * 把一张图片存进笔记库（笔记旁边的 `assets/` 目录）。
+ *
+ * @param uid      目标笔记的 uid。图片会放在**它所在目录**下。
+ * @param fileName 文件名（后端会清洗 + 去重 + 校验扩展名）
+ * @param bytes    图片的字节内容
+ * @returns 落盘后的路径信息（`relPath` 可以直接拼成 `![](...)`）
+ *
+ * 后端签名：save_asset(uid: String, file_name: String, data_base64: String) -> AssetDto
+ *
+ * 【为什么要 base64】
+ *   Tauri 的命令参数默认走 JSON，而 JSON 只能装文本。
+ *   所以图片的字节要先编码成 base64（一种"用文本表示字节"的编码），
+ *   后端再解码。代价是体积涨约 1/3，对本地 IPC 来说可以接受。
+ */
+export function saveAsset(uid: string, fileName: string, bytes: Uint8Array): Promise<AssetDto> {
+  // 分块转换，避免超大数组调用 apply 时爆栈
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  const dataBase64 = btoa(binary);
+  return call<AssetDto>('save_asset', { uid, fileName, dataBase64 });
 }
 
 /* ============================================================================

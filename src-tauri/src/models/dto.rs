@@ -62,6 +62,30 @@ pub struct NoteContentDto {
     pub title: String,
     pub tags: Vec<String>,
     pub updated_at: i64,
+    /// 笔记相对**库根**的路径，例如 "工作/周报.md"。
+    ///
+    /// 【为什么前端需要它】
+    ///   Markdown 里的图片写的是**相对路径**（`assets/x.png`），
+    ///   前端要把它翻译成"库里的哪个文件"，就必须知道这篇笔记在哪一层。
+    ///   有了 rel_path 就能算出相对路径的基准目录，不必把绝对路径暴露给前端。
+    pub rel_path: String,
+}
+
+/// 一张存进笔记库的素材（图片）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetDto {
+    /// 落盘后的文件名（已清洗、已去重），例如 "图 1.png"。
+    pub file_name: String,
+    /// 相对**这篇笔记所在目录**的路径，例如 "assets/图 1.png"。
+    /// 前端拿它直接拼 `![](...)` 就行。
+    pub rel_path: String,
+    /// 相对**库根**的路径，例如 "工作/assets/图 1.png"。
+    pub vault_rel_path: String,
+    /// 字节数。
+    pub size: u64,
+    /// MIME 类型，例如 "image/png"。
+    pub mime: String,
 }
 
 /// 笔记库信息。

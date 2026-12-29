@@ -99,6 +99,13 @@ pub async fn open_vault_impl(
         inner.db = Some(db);
     }
 
+    // 把库根路径同步给自定义协议 `nhasset://`。
+    //
+    // 【为什么单独同步一份】
+    //   协议回调是同步的，而全局状态里那把锁在别的命令跑着的时候会被占着，
+    //   在协议里等锁有死锁风险。协议自己缓存一份库根路径，读它只需极短的时间。
+    crate::asset_protocol::set_vault_root(Some(root.clone()));
+
     // 启动文件监听：用户在 VSCode 里改了别的笔记时，界面能自动刷新
     watcher::spawn(app.clone(), root);
 

@@ -71,7 +71,7 @@ pub fn export(
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// 收集节点下的所有文件（笔记 + 文件夹里的所有笔记）。
+/// 收集节点下的所有文件（笔记 + 文件夹里的所有笔记 + 笔记旁边的素材）。
 ///
 /// 第二个返回值是"打包时用的相对路径前缀"，保证目录结构被保留。
 fn collect_files(
@@ -86,6 +86,9 @@ fn collect_files(
         1 => {
             let abs = vault.resolve(&node.rel_path)?;
             out.push((node.rel_path.clone(), abs));
+            // 笔记旁边的 `assets/` 目录也要一起导出，
+            // 否则导出的 Markdown 里的图片引用全成了死链。
+            collect_assets(vault, &node.rel_path, out);
         }
         _ => {
             let children = crate::db::repo::node_repo::list_children(db, Some(uid))?;
@@ -95,6 +98,46 @@ fn collect_files(
         }
     }
     Ok(())
+}
+
+/// 把一篇笔记**同级**的 `assets/` 目录里的文件收集进来。
+///
+/// 【为什么是"同级"】
+///   素材约定放在笔记旁边的 `assets/` 里（`工作/assets/`），
+///   Markdown 引用写的是相对路径 `assets/x.png`，
+///   所以导出的 ZIP 里必须保持同样的相对位置，图片才不会断链。
+///
+/// 【为什么整个目录都带走，而不是只带走被引用的那几张】
+///   要判断"哪张图被引用"就得解析 Markdown，还要处理各种写法，
+///   容易漏。而 `assets/` 本来就是应用管理的目录，整个带走行为可预期、
+///   也不会丢东西。多带几张没人引用的图，代价只是几 KB。
+fn collect_assets(vault: &Vault, note_rel_path: &str, out: &mut Vec<(String, PathBuf)>) {
+    let dir_rel = match note_rel_path.rfind('/') {
+        Some(idx) => format!("{}/{}", &note_rel_path[..idx], crate::fs::asset::ASSETS_DIR),
+        None => crate::fs::asset::ASSETS_DIR.to_string(),
+    };
+    let dir_abs = match vault.resolve(&dir_rel) {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    if !dir_abs.is_dir() {
+        return;
+    }
+    // 只取一层（assets/ 里通常是平铺的图片文件）
+    let Ok(entries) = std::fs::read_dir(&dir_abs) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        out.push((format!("{dir_rel}/{name}"), path));
+    }
 }
 
 /// 把指定内容**另存**为一个新文件（**不改动**原笔记）。
@@ -233,6 +276,11 @@ pub fn import(
 }
 
 /// 把解压后的目录整体导入（保留子目录结构）。
+///
+/// 【图片也会一起导入】
+///   导出的 ZIP 里 `assets/` 目录和 `.md` 是平级的，
+///   这里的递归天然会走到 `assets/` 里，所以只要在"文件"分支里
+///   也接受图片文件，图片就会落到和 Markdown 引用匹配的位置上。
 fn import_dir(
     db: &Connection,
     target_dir: &Path,
@@ -240,6 +288,11 @@ fn import_dir(
     report: &mut ImportReport,
 ) -> AppResult<u32> {
     let mut count = 0;
+    // 同名素材被改名时的对照表：(原文件名, 新文件名)
+    let mut renames: Vec<(String, String)> = Vec::new();
+    // 本目录里刚导入的笔记（改名后要回头改写它们里面的图片引用）
+    let mut imported_notes: Vec<PathBuf> = Vec::new();
+
     for entry in std::fs::read_dir(source_dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -260,12 +313,77 @@ fn import_dir(
                     }
                     report.imported += 1;
                     count += 1;
+                    imported_notes.push(new_path);
+                }
+                Err(e) => report.errors.push(format!("{}：{e}", path.display())),
+            }
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(crate::fs::asset::is_allowed_ext)
+            .unwrap_or(false)
+        {
+            // 图片素材：同名时加序号，**并记下改名**，
+            // 因为笔记里的 `![](assets/x.png)` 也要跟着改。
+            match copy_asset_into(target_dir, &path) {
+                Ok((old_name, new_name)) => {
+                    if old_name != new_name {
+                        renames.push((old_name, new_name));
+                    }
                 }
                 Err(e) => report.errors.push(format!("{}：{e}", path.display())),
             }
         }
     }
+
+    // 素材改名后，把同目录笔记里的引用一并改掉，否则图片就断了
+    if !renames.is_empty() {
+        for note in &imported_notes {
+            if let Err(e) = rewrite_asset_refs(note, &renames) {
+                report.errors.push(format!("{}：{e}", note.display()));
+            }
+        }
+    }
     Ok(count)
+}
+
+/// 复制一张素材到目标目录，同名时加序号。
+///
+/// 返回 `(原文件名, 落盘后的文件名)`；没冲突时两者相同。
+fn copy_asset_into(target_dir: &Path, source: &Path) -> AppResult<(String, String)> {
+    let old_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let target = crate::fs::asset::unique_path(target_dir, &old_name);
+    std::fs::create_dir_all(target_dir)?;
+    std::fs::copy(source, &target)?;
+    let new_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or(old_name.clone());
+    Ok((old_name, new_name))
+}
+
+/// 把笔记里的图片引用改成新名字。
+///
+/// 改的是 `assets/旧名` → `assets/新名` 这种形式；
+/// 用户写 `![](assets/x.png)` 或 `![](./assets/x.png)` 都能覆盖到。
+fn rewrite_asset_refs(note: &Path, renames: &[(String, String)]) -> AppResult<()> {
+    let mut content = atomic::read_text(note)?;
+    let mut changed = false;
+    for (old, new) in renames {
+        let from = format!("assets/{old}");
+        let to = format!("assets/{new}");
+        if content.contains(&from) {
+            content = content.replace(&from, &to);
+            changed = true;
+        }
+    }
+    if changed {
+        atomic::write_atomic(note, &content)?;
+    }
+    Ok(())
 }
 
 /// 判断文件里的 id 是否已经被库里的其它笔记占用。

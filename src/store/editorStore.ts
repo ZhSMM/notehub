@@ -74,6 +74,15 @@ interface EditorState {
    *   没有 front-matter 的笔记这里是 null。
    */
   frontMatter: string | null;
+  /**
+   * 当前笔记相对**库根**的路径，例如 "工作/周报.md"。
+   *
+   * 【为什么需要它】
+   *   Markdown 里的图片写的是**相对路径**（`assets/x.png`），
+   *   预览区要把它翻译成"库里的哪个文件"，就得知道这篇笔记在哪一层。
+   *   有了它就能算出相对路径的基准目录。
+   */
+  relPath: string;
   /** 最近一次成功保存时的正文（用来算「有没有改动」） */
   savedContent: string;
   /** 保存状态 */
@@ -154,6 +163,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   tags: [],
   content: '',
   frontMatter: null,
+  relPath: '',
   savedContent: '',
   status: 'clean',
   errorMessage: null,
@@ -182,6 +192,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         tags: note.tags,
         content: body,
         frontMatter,
+        relPath: note.relPath,
         // 刚读进来的正文当然等于"已保存正文"
         savedContent: body,
         status: 'clean',

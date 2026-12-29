@@ -55,6 +55,50 @@ pub fn write_atomic(path: &Path, content: &str) -> AppResult<()> {
     }
 }
 
+/// 原子地把**二进制内容**写入 `path`。
+///
+/// 【为什么要单独一个函数】
+///   `write_atomic` 收的是 `&str`，只适合文本。
+///   图片是二进制，必须按字节写——用 `String` 会遇到无效 UTF-8 直接失败。
+///   流程和 `write_atomic` 完全一样：先写临时文件，再改名。
+pub fn write_atomic_bytes(path: &Path, content: &[u8]) -> AppResult<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| AppError::InvalidPath(format!("路径没有父目录：{}", path.display())))?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| AppError::InvalidPath(format!("路径没有文件名：{}", path.display())))?
+        .to_string_lossy()
+        .to_string();
+
+    let tmp = dir.join(format!(".{file_name}.tmp"));
+    let bak = dir.join(format!(".{file_name}.bak"));
+
+    std::fs::write(&tmp, content)?;
+
+    let had_old = path.exists();
+    if had_old {
+        let _ = std::fs::remove_file(&bak);
+        std::fs::rename(path, &bak)?;
+    }
+
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => {
+            if had_old {
+                let _ = std::fs::remove_file(&bak);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if had_old {
+                let _ = std::fs::rename(&bak, path);
+            }
+            let _ = std::fs::remove_file(&tmp);
+            Err(AppError::Io(format!("写入 {} 失败：{e}", path.display())))
+        }
+    }
+}
+
 /// 读取文本文件内容。
 pub fn read_text(path: &Path) -> AppResult<String> {
     let bytes = std::fs::read(path)?;

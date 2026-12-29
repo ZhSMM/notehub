@@ -8,6 +8,7 @@
 //! 为什么 service 不直接用 Tauri 的 State？
 //! 因为这样 service 可以被单元测试直接调用——不需要启动窗口、不需要 WebView。
 
+pub mod asset_service;
 pub mod backup_service;
 pub mod note_service;
 pub mod search_service;

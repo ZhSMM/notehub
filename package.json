@@ -1,7 +1,7 @@
 {
   "name": "notehub",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "NoteHub —— 基于 Markdown 的本地笔记软件（前端部分）",
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test:frontend": "node --test tests/frontend/frontend.test.ts"
+    "test:frontend": "node --test tests/frontend/frontend.test.ts tests/frontend/content.test.ts"
   },
   "dependencies": {
     "@codemirror/commands": "^6.0.0",
@@ -21,10 +21,12 @@
     "@tauri-apps/api": "^2.0.0",
     "@tauri-apps/plugin-dialog": "^2.0.0",
     "highlight.js": "^11.13.0",
+    "katex": "0.19.4",
     "lucide-react": "^0.400.0",
     "markdown-it": "^14.0.0",
     "markdown-it-anchor": "^9.0.0",
     "markdown-it-task-lists": "^2.0.0",
+    "mermaid": "13.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "zustand": "^5.0.0"
@@ -37,6 +39,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
+    "@types/katex": "^0.16.8",
     "@types/markdown-it": "^14.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

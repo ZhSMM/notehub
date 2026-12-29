@@ -86,6 +86,27 @@ export interface NoteContentDto {
   tags: string[];
   /** 最后修改时间（Unix 毫秒） */
   updatedAt: number;
+  /**
+   * 笔记相对**库根**的路径，例如 "工作/周报.md"。
+   *
+   * 预览区要用它把 Markdown 里的相对图片路径（`assets/x.png`）
+   * 解析成"库里的哪个文件"。
+   */
+  relPath: string;
+}
+
+/** 一张存进笔记库的素材（图片）。 */
+export interface AssetDto {
+  /** 落盘后的文件名（已清洗、已去重），例如 "图 1.png" */
+  fileName: string;
+  /** 相对**这篇笔记所在目录**的路径，例如 "assets/图 1.png" */
+  relPath: string;
+  /** 相对**库根**的路径，例如 "工作/assets/图 1.png" */
+  vaultRelPath: string;
+  /** 字节数 */
+  size: number;
+  /** MIME 类型，例如 "image/png" */
+  mime: string;
 }
 
 /** 笔记库（Vault）的基本信息 */

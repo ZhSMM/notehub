@@ -16,6 +16,12 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+// KaTeX 的样式表（含公式字体的 @font-face）。
+// 【为什么要单独引第三方 CSS】
+//   KaTeX 的 CSS 里引用了它自己的字体文件（woff2）。
+//   Vite 看到 CSS 里的 url(...) 会自动把字体也打进产物，
+//   所以这个 import 一句就够，不用手动去拷贝字体。
+import 'katex/dist/katex.min.css';
 // 样式统一在这里引入，顺序即优先级：全局变量 → 目录树 → 编辑器 → 预览 → 代码高亮 → 命令面板 → 属性行
 import './styles/global.css';
 import './styles/tree.css';

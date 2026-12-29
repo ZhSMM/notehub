@@ -24,7 +24,7 @@
  * ============================================================================
  */
 
-import { useCallback, useMemo, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type MouseEvent } from 'react';
 import * as api from '../../api/client';
 import { useEditorStore } from '../../store/editorStore';
 import { useScrollSyncStore } from '../../store/syncStore';
@@ -32,6 +32,7 @@ import { useTreeStore } from '../../store/treeStore';
 import { useUiStore } from '../../store/uiStore';
 import { useWikilinkStore } from '../../store/wikilinkStore';
 import { createMarkdownRenderer } from './markdownIt';
+import { renderMermaidBlocks } from './mermaidPlugin';
 
 /**
  * 渲染器实例。
@@ -43,8 +44,11 @@ import { createMarkdownRenderer } from './markdownIt';
  * 解析器函数在这里读 store 的**当前**状态，
  * 所以标题表刷新之后不需要重建渲染器，下一次渲染自然用上新数据。
  */
-const renderer = createMarkdownRenderer((title) =>
-  useWikilinkStore.getState().lookup(title),
+const renderer = createMarkdownRenderer(
+  (title) => useWikilinkStore.getState().lookup(title),
+  // 图片要按**当前笔记所在目录**解析相对路径，
+  // 所以每次渲染时问一次 store（渲染器实例是全局唯一的，不能重建）。
+  () => ({ noteRelPath: useEditorStore.getState().relPath }),
 );
 
 export function PreviewPane() {
@@ -52,6 +56,9 @@ export function PreviewPane() {
   const uid = useEditorStore((state) => state.uid);
   const openNote = useEditorStore((state) => state.openNote);
   const pushToast = useUiStore((state) => state.pushToast);
+
+  /** 预览正文的 DOM 引用（mermaid 异步渲染要用） */
+  const bodyRef = useRef<HTMLDivElement | null>(null);
 
   // 双链标题表的版本号：它变了说明标题表刷新过了，预览要重新渲染
   const wikilinkVersion = useWikilinkStore((state) => state.version);
@@ -78,6 +85,24 @@ export function PreviewPane() {
     //   再剥一次就会把正文当成 front-matter 吃掉。剥一次就够了。
     return renderer.render(content);
   }, [content, wikilinkVersion]);
+
+  // ---- 把 mermaid 占位块渲染成 SVG ----
+  //
+  // 【为什么放在 useEffect 里】
+  //   markdown-it 的渲染是同步的，mermaid 的渲染是异步的。
+  //   所以第一步（同步）只能产出"占位 div"，
+  //   等 HTML 真的挂到 DOM 上之后（useEffect 阶段），才能去渲染图表。
+  //
+  // 【为什么要依赖 html 而不是 content】
+  //   html 变了 = DOM 里的 HTML 被换过了 = 占位块是新的，需要重新渲染。
+  //   依赖 content 会在每次输入时都跑一遍（哪怕 html 没变）。
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) {
+      return;
+    }
+    void renderMermaidBlocks(root);
+  }, [html]);
 
   /** 双链目标不存在时：创建它并打开 */
   const createAndOpen = async (title: string) => {
@@ -152,6 +177,7 @@ export function PreviewPane() {
     <section className="preview-pane" ref={previewRef}>
       {/* markdown-it 已处理过的 HTML，原始 HTML 已被转义，安全 */}
       <div
+        ref={bodyRef}
         className="markdown-body"
         onClick={handleContainerClick}
         dangerouslySetInnerHTML={{ __html: html }}

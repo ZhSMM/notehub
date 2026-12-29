@@ -139,20 +139,7 @@ impl Vault {
 
     /// 解析一个**已存在**的库内路径，并额外做符号链接逃逸检查。
     pub fn resolve_existing(&self, rel: &str) -> AppResult<PathBuf> {
-        let joined = self.resolve(rel)?;
-        let canon_root = self
-            .root
-            .canonicalize()
-            .map_err(|e| AppError::Io(format!("无法访问库根目录：{e}")))?;
-        let canon = joined
-            .canonicalize()
-            .map_err(|e| AppError::Io(format!("无法访问 {rel}：{e}")))?;
-        if !canon.starts_with(&canon_root) {
-            return Err(AppError::InvalidPath(format!(
-                "路径指向库目录之外：{rel}"
-            )));
-        }
-        Ok(canon)
+        resolve_existing_under(&self.root, rel)
     }
 
     /// 把绝对路径转回库内相对路径（统一用正斜杠）。
@@ -171,7 +158,6 @@ impl Vault {
             .collect::<Vec<_>>()
             .join("/"))
     }
-
     /// 计算**旧版本**用过的索引数据库文件名。
     ///
     /// 【为什么还需要它】
@@ -214,6 +200,49 @@ pub fn is_markdown(path: &Path) -> bool {
     path.extension()
         .map(|e| e.eq_ignore_ascii_case("md"))
         .unwrap_or(false)
+}
+
+/// 解析一个**已存在**的库内路径，并额外做符号链接逃逸检查。
+///
+/// 【为什么要做成"自由函数"而不是只能通过 `Vault` 调用】
+///   自定义协议 `nhasset://` 的处理函数里，我们只有"库根路径"这一个字符串
+///   （协议回调是同步的，不方便去拿全局状态里那把锁）。
+///   做成自由函数，它就能直接复用同一套安全检查，
+///   也不用为了"读一个文件"去造一个 `Vault`——`Vault::open` 有创建目录的副作用，
+///   而协议只是**读**，不该有副作用。
+///
+/// 规则：
+/// - 只接受**相对路径**（`..`、绝对路径、盘符一律拒绝）；
+/// - 目标必须**已存在**；
+/// - 解析完的真实路径必须仍在库根底下（挡符号链接逃逸）。
+pub fn resolve_existing_under(root: &Path, rel: &str) -> AppResult<PathBuf> {
+    if rel.trim().is_empty() {
+        return Err(AppError::InvalidPath("路径为空".into()));
+    }
+    let normalized = rel.replace('\\', "/");
+    let p = Path::new(&normalized);
+    if p.is_absolute() {
+        return Err(AppError::InvalidPath(format!("不允许使用绝对路径：{rel}")));
+    }
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => {
+                return Err(AppError::InvalidPath(format!("路径包含非法成分：{rel}")));
+            }
+        }
+    }
+    let joined = root.join(p);
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| AppError::Io(format!("无法访问库根目录：{e}")))?;
+    let canon = joined
+        .canonicalize()
+        .map_err(|e| AppError::Io(format!("无法访问 {rel}：{e}")))?;
+    if !canon.starts_with(&canon_root) {
+        return Err(AppError::InvalidPath(format!("路径指向库目录之外：{rel}")));
+    }
+    Ok(canon)
 }
 
 #[cfg(test)]
